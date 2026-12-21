@@ -81,12 +81,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _log_dict(log_id, created_at, school, question, answer, mode, found, latency_ms, sources, up, down, comments) -> dict:
-    """recent_logs 한 줄 (SQLite·PostgreSQL 공통 형식)."""
+def _log_dict(log_id, created_at, school, question, answer, mode, found, latency_ms, sources, up, down, comments,
+              scope=None) -> dict:
+    """recent_logs 한 줄 (SQLite·PostgreSQL 공통 형식).
+
+    scope와 근거 document_id는 서비스가 '개인 자료 답변'을 가리는 데만 쓰고, 화면에 보내기 전에 지운다.
+    """
     return {
         "id": log_id, "created_at": created_at, "school": school, "question": question, "answer": answer or "",
-        "mode": mode or ("grounded" if found else "not_found"), "latency_ms": latency_ms,
-        "sources": [{"file": x.get("file"), "page": x.get("page")} for x in (sources or [])][:3],
+        "mode": mode or ("grounded" if found else "not_found"), "latency_ms": latency_ms, "scope": scope,
+        "sources": [{"file": x.get("file"), "page": x.get("page"), "document_id": x.get("document_id")}
+                    for x in (sources or [])],
         "feedback": {"up": int(up), "down": int(down), "comments": comments},
     }
 
@@ -216,9 +221,19 @@ class Store:
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
         rows = self._conn.execute(
             "SELECT owner_id, user_input, school FROM chat_logs"
-            " WHERE answer_mode = 'grounded' AND created_at >= ? ORDER BY id DESC LIMIT ?", (since, limit)
+            " WHERE answer_mode = 'grounded' AND scope <> 'mine' AND created_at >= ? ORDER BY id DESC LIMIT ?", (since, limit)
         ).fetchall()
         return [(r[0], r[1], r[2]) for r in rows]
+
+    def count_questions_since(self, since: datetime, owner_id: str | None = None) -> int:
+        """하루 질문 제한용: since 이후 질문 수 (상담·표현 안내처럼 AI를 부르지 않은 답은 빼고)."""
+        sql = ("SELECT COUNT(*) FROM chat_logs WHERE created_at >= ?"
+               " AND COALESCE(answer_mode, '') NOT IN ('crisis', 'moderated')")
+        params: list = [since.astimezone(timezone.utc).isoformat(timespec="seconds")]
+        if owner_id is not None:
+            sql += " AND owner_id = ?"
+            params.append(owner_id)
+        return int(self._conn.execute(sql, params).fetchone()[0])
 
     def log_owner(self, log_id: int) -> str | None:
         row = self._conn.execute("SELECT owner_id FROM chat_logs WHERE id = ?", (log_id,)).fetchone()
@@ -238,7 +253,7 @@ class Store:
         """대시보드 '최근 질문과 답변' 목록: 질문·답변·답변 유형·근거·피드백(좋아요/아쉬움 수, 의견). 사용자 ID는 내보내지 않는다."""
         rows = self._conn.execute(
             "SELECT l.id, l.created_at, l.school, l.user_input, l.ai_output, l.answer_mode, l.found,"
-            " l.latency_ms, l.sources_json,"
+            " l.latency_ms, l.sources_json, l.scope,"
             " COALESCE(SUM(CASE WHEN f.rating = 1 THEN 1 ELSE 0 END), 0),"
             " COALESCE(SUM(CASE WHEN f.rating = -1 THEN 1 ELSE 0 END), 0),"
             " GROUP_CONCAT(CASE WHEN f.comment IS NOT NULL AND f.comment <> '' THEN f.comment END, '\u001f')"
@@ -246,7 +261,7 @@ class Store:
             " GROUP BY l.id ORDER BY l.id DESC LIMIT ?", (limit,)
         ).fetchall()
         return [_log_dict(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), r[7], json.loads(r[8] or "[]"),
-                          r[9], r[10], [c for c in (r[11] or "").split("\u001f") if c]) for r in rows]
+                          r[10], r[11], [c for c in (r[12] or "").split("\u001f") if c], scope=r[9]) for r in rows]
 
     def stats(self, days: int = 7) -> dict:
         """대시보드 지표. 질문 원문은 내보내지 않고 집계 값만 반환한다."""

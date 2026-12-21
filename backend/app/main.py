@@ -24,7 +24,7 @@ from .config import ROOT_DIR, Settings, load_settings
 from .llm import build_generator
 from .retriever import BM25Index
 from .schools import SCHOOL_CONTACTS
-from .service import NotFoundError, QAService, UserInputError
+from .service import NotFoundError, QAService, RateLimitError, UserInputError
 from .store import open_store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -41,6 +41,16 @@ class FeedbackIn(BaseModel):
     log_id: int
     rating: int
     comment: str | None = Field(default=None, max_length=2000)
+
+
+def client_ip(request: Request) -> str | None:
+    """하루 질문 제한에 쓰는 접속 IP. Render는 Cloudflare를 거치므로 CF-Connecting-IP를 먼저 본다.
+    X-Forwarded-For 첫 값은 사용자가 꾸밀 수 있어 완벽하지 않지만, 전체 한도(DAILY_TOTAL_LIMIT)가 최종 방어선이다."""
+    for header in ("cf-connecting-ip", "x-forwarded-for"):
+        value = request.headers.get(header, "").split(",")[0].strip()
+        if value:
+            return value[:64]
+    return request.client.host if request.client else None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -70,6 +80,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except ValueError:
             raise HTTPException(400, "X-User-Id 헤더에 올바른 사용자 ID(UUID)가 필요합니다.") from None
 
+    @app.exception_handler(RateLimitError)
+    async def _rate_limited(_: Request, exc: RateLimitError):
+        return JSONResponse({"detail": str(exc)}, status_code=429)
+
     @app.exception_handler(UserInputError)
     async def _input_error(_: Request, exc: UserInputError):
         return JSONResponse({"detail": str(exc)}, status_code=400)
@@ -84,8 +98,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "prompt_version": svc.settings.prompt_version, "verify_answers": svc.settings.verify_answers}
 
     @app.post("/api/ask")
-    def ask(body: AskIn, user: str = Depends(user_dep), svc: QAService = Depends(service_dep)):
-        return svc.ask(user, body.question, body.scope, body.school)
+    def ask(body: AskIn, request: Request, user: str = Depends(user_dep), svc: QAService = Depends(service_dep)):
+        return svc.ask(user, body.question, body.scope, body.school, limit=True, client_ip=client_ip(request))
 
     @app.get("/api/schools")
     def schools(svc: QAService = Depends(service_dep)):

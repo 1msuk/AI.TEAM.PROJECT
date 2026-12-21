@@ -312,11 +312,19 @@ def pick_school(service: QAService, user: str) -> str | None:
     return None if choice == ALL_SCHOOLS else choice
 
 
+def _client_ip() -> str | None:
+    """하루 질문 제한용 접속 IP (Streamlit 1.45 이상에서만 제공. 없으면 사용자·전체 한도만 적용)."""
+    try:
+        return getattr(st.context, "ip_address", None)
+    except Exception:
+        return None
+
+
 def run_ask(service: QAService, user: str, question: str, scope: str, school: str | None = None) -> None:
     st.session_state.pop("result", None)
     try:
         with st.spinner("자료에서 근거를 찾는 중입니다..."):
-            result = service.ask(user, question, scope, school)
+            result = service.ask(user, question, scope, school, limit=True, client_ip=_client_ip())
             st.session_state["result"] = result
             st.session_state["asked"] = question.strip()
         if result.get("school") and result["school"] != school:
