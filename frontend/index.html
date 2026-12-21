@@ -1317,23 +1317,22 @@
     }
   }
   // ---------- 공지 배너 (모두) ----------
-  const NOTICE_SEEN = "notice_closed";        // ✕: 이 창(탭)을 닫을 때까지
   const NOTICE_TODAY = "notice_hide_today";   // 오늘 하루 보지 않기: 내 컴퓨터 날짜로 오늘까지
   const todayStr = () => new Date().toLocaleDateString("sv-SE");   // YYYY-MM-DD (현지 날짜)
   async function loadNotice() {
     try {
       const n = await (await fetch("/api/notice")).json();
       const key = n.enabled ? `${n.updated_at}|${n.text}` : "";
-      let closed = null, today = null;
-      try { closed = sessionStorage.getItem(NOTICE_SEEN); } catch {}
+      let today = null;
       try { today = JSON.parse(localStorage.getItem(NOTICE_TODAY) || "null"); } catch {}
       // 공지 내용이 바뀌면(key가 달라지면) 다시 보여 준다
       const hiddenToday = today && today.key === key && today.day === todayStr();
-      $("#notice-bar").hidden = !n.enabled || closed === key || hiddenToday;
+      $("#notice-bar").hidden = !n.enabled || hiddenToday;
       if (!n.enabled) return;
       $("#notice-text").textContent = n.text;
       $("#notice-bar").classList.toggle("warn", n.level === "warn");
-      $("#notice-close").onclick = () => { $("#notice-bar").hidden = true; try { sessionStorage.setItem(NOTICE_SEEN, key); } catch {} };
+      // ✕: 지금 화면에서만 닫는다 (새로고침하면 다시 보임)
+      $("#notice-close").onclick = () => { $("#notice-bar").hidden = true; };
       $("#notice-today").onclick = () => {
         $("#notice-bar").hidden = true;
         try { localStorage.setItem(NOTICE_TODAY, JSON.stringify({ key, day: todayStr() })); } catch {}
@@ -1396,7 +1395,7 @@
       await adminApi("/api/admin/notice", { method: "PUT", body: JSON.stringify({
         text: $("#notice-input").value, level: $("#notice-level").value, enabled: $("#notice-enabled").checked }) });
       setMsg("#notice-msg", "저장했어요. 사이트 맨 위에 바로 반영돼요.", "ok");
-      try { sessionStorage.removeItem(NOTICE_SEEN); localStorage.removeItem(NOTICE_TODAY); } catch {}
+      try { localStorage.removeItem(NOTICE_TODAY); } catch {}
       loadNotice();
     } catch (err) { setMsg("#notice-msg", err.message, "err"); if (err.status === 401) loadAdmin(); }
   });
