@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
@@ -216,10 +217,7 @@ class GeminiGenerator:
             "contents": [{"role": "user", "parts": [{"text": user}]}],
             "generationConfig": config,
         }
-        try:
-            resp = self._client.post(GEMINI_URL.format(model=self.model), headers=self._headers, json=body)
-        except httpx.HTTPError as exc:
-            raise GenerationError(f"AI 서버 연결 실패: {type(exc).__name__}") from exc
+        resp = _post_with_retry(self._client, GEMINI_URL.format(model=self.model), self._headers, body)
         if resp.status_code != 200:
             raise GenerationError(f"AI 서버 오류: HTTP {resp.status_code}{_gemini_error_hint(resp)}")
         try:
@@ -241,6 +239,30 @@ class GeminiGenerator:
         log.info("Gemini 응답: finishReason=%s, 글자 수=%d, 생각 토큰=%s, 답변 토큰=%s, 시작=%r", finish, len(text),
                  usage.get("thoughtsTokenCount", 0), usage.get("candidatesTokenCount", "?"), text[:12])
         return text
+
+
+# 잠깐 몰리거나 서버가 바쁠 때(503 high demand, 429, 500) 돌려주는 상태. 몇 초 뒤 다시 보내면 대개 된다.
+RETRY_STATUSES = {429, 500, 502, 503, 504}
+RETRY_WAITS = (1.0, 2.5)   # 첫 시도 실패 후 기다릴 시간 (최대 두 번 더 시도)
+
+
+def _post_with_retry(client, url: str, headers: dict, body: dict, waits: tuple[float, ...] = RETRY_WAITS):
+    """AI 서버가 일시적으로 바쁘면(503 등) 잠깐 기다렸다 다시 보낸다. 끝내 실패하면 GenerationError."""
+    for attempt in range(len(waits) + 1):
+        try:
+            resp = client.post(url, headers=headers, json=body)
+        except httpx.HTTPError as exc:
+            if attempt < len(waits):
+                log.warning("AI 서버 연결 실패, %.1f초 뒤 다시 시도: %s", waits[attempt], type(exc).__name__)
+                time.sleep(waits[attempt])
+                continue
+            raise GenerationError(f"AI 서버 연결 실패: {type(exc).__name__}") from exc
+        if resp.status_code in RETRY_STATUSES and attempt < len(waits):
+            log.warning("AI 서버 HTTP %s, %.1f초 뒤 다시 시도", resp.status_code, waits[attempt])
+            time.sleep(waits[attempt])
+            continue
+        return resp
+    return resp
 
 
 def _first_line(text: str) -> str:

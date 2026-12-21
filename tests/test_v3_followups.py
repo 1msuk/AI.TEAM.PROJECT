@@ -55,3 +55,39 @@ def test_same_question_is_not_shown():
 def test_prompt_v3_asks_for_tail_lines(settings):
     prompt = load_prompt(settings.prompts_dir, "v3")
     assert "[질문]" in prompt and "[추천]" in prompt and "■" in prompt
+
+
+def test_history_is_sent_even_for_non_follow_up_questions(settings):
+    seen = {}
+    llm = FakeLLM("[일반] 아까 '하이'라고 했어요.")
+    original = llm.generate
+    llm.generate = lambda q, hits: (seen.update(q=q), original(q, hits))[1]
+    svc = _service(settings, llm)
+    svc.ask(USER_A, "내가 안녕이라고 말하기 전에 뭐라고 했어", "all",
+            history=[{"q": "하이", "a": "안녕하세요!"}, {"q": "너 반말 해봐", "a": "좋아, 편하게 말할게!"}])
+    assert "[앞 대화]" in seen["q"] and "사용자: 하이" in seen["q"] and "반말" in seen["q"]
+
+
+def test_prompt_v3_allows_casual_tone(settings):
+    prompt = load_prompt(settings.prompts_dir, "v3")
+    assert "반말" in prompt and "말투 요청" in prompt
+
+
+def test_gemini_retries_when_busy(monkeypatch):
+    import httpx
+    from app import llm
+
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) < 3:
+            return httpx.Response(503, json={"error": {"message": "high demand"}})
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "[일반] 안녕하세요!"}]},
+                                                         "finishReason": "STOP"}]})
+
+    monkeypatch.setattr(llm, "RETRY_WAITS", (0.0, 0.0))
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+    gen = llm.GeminiGenerator("k", "m", "s", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    out = gen.generate("안녕", [])
+    assert out.text == "안녕하세요!" and len(calls) == 3

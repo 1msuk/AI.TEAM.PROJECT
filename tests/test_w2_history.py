@@ -67,7 +67,8 @@ def test_standalone_question_skips_rewrite(settings):
     llm = RewritingLLM("x")
     svc = _service(settings, llm)
     svc.ask(USER_A, "장학금 신청 기간 알려줘", "all", history=HISTORY)
-    assert llm.rewrites == [] and llm.asked == "장학금 신청 기간 알려줘"
+    # 검색어 재작성은 하지 않는다. 앞 대화는 참고용으로만 덧붙인다 ("내가 뭐라 했어?", 말투 유지용, 12-21)
+    assert llm.rewrites == [] and llm.asked.startswith("장학금 신청 기간 알려줘") and "[앞 대화]" in llm.asked
 
 
 def test_no_history_no_rewrite(settings):

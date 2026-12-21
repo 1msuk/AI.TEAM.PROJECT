@@ -232,6 +232,11 @@ class QAService:
                 history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in turns),
                 meaning=search_query)
             log.info("이어지는 질문 %r → 검색어 %r", question, search_query)
+        elif turns:
+            # 이어지는 질문이 아니어도 앞 대화를 함께 보낸다: "내가 방금 뭐라 했어?" 같은 대화 질문에 답하고,
+            # "반말로 해 줘"처럼 앞에서 정한 말투를 이어 가게 한다. 검색어는 바꾸지 않는다.
+            ask_text = ask_text + CONTEXT_DIRECTIVE.format(
+                history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in turns))
 
         # 질문 표현을 학교 자료의 말로 보강한다 ("학점 어디서 봐" → 성적조회)
         search_query = expand_query(search_query)
@@ -311,7 +316,7 @@ class QAService:
             followups = []   # 찾지 못한 질문의 추천은 또 '찾지 못함'으로 이어지기 쉬워서 보여 주지 않는다
         # 이어지는 질문은 앞 대화로 다시 쓴 질문이 더 정확하다. 원래 질문과 사실상 같으면 보여 주지 않는다.
         understood = rewritten or understood
-        if _same_question(understood, question):
+        if _same_question(understood, question) or len(understood) > 60:   # 너무 긴 풀이는 오히려 읽기 어렵다
             understood = ""
 
         latency_ms = int((time.perf_counter() - started) * 1000)
@@ -511,6 +516,8 @@ _SUMMARY_RE = re.compile(r"요약|정리해|핵심|간추|줄여|무슨\s*내용
 HISTORY_DIRECTIVE = ("\n\n(이 질문은 앞 대화에 이어지는 질문입니다. 뜻: {meaning}\n"
                      "앞 대화는 질문의 뜻을 이해하는 데만 쓰고, 사실은 [참고 자료]로만 답하세요.\n"
                      "[앞 대화]\n{history})")
+CONTEXT_DIRECTIVE = ("\n\n(참고용 앞 대화입니다. 사용자가 앞에서 한 말을 묻거나 앞에서 말투를 정했다면 이 기록을 쓰세요. "
+                     "학교 사실은 [참고 자료]로만 답하세요.\n[앞 대화]\n{history})")
 HISTORY_TURNS = 3          # 맥락으로 쓰는 최근 대화 수
 HISTORY_ANSWER_CHARS = 300  # 앞 답변은 앞부분만
 
