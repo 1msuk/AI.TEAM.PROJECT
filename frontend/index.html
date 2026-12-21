@@ -93,7 +93,7 @@
 
   /* 질문하기 탭 2단 배치 (PC) — 왼쪽: 질문·답변 / 오른쪽: 많이 묻는 질문·TIP */
   .ask-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; }
-  .aside { position: sticky; top: 84px; display: flex; flex-direction: column; gap: 14px; }
+  .aside { position: sticky; top: calc(var(--header-h, 68px) + var(--notice-h, 0px) + 16px); display: flex; flex-direction: column; gap: 14px; }
 
   /* ==========================================================================
      4. 공통 컴포넌트
@@ -264,7 +264,9 @@
   .notice-inner p { margin: 0; flex: 1; font-size: 14px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; word-break: keep-all; }
   .notice-close { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 0 4px; }
   /* 공지 배너 (12-21): 화면 위에 띠처럼, '오늘 하루 보지 않기' 버튼 */
-  .notice-bar { background: linear-gradient(90deg, var(--primary), #6366f1); border-bottom: 0; color: #fff; }
+  .notice-bar { background: linear-gradient(90deg, var(--primary), #6366f1); border-bottom: 0; color: #fff;
+                /* 스크롤해도 헤더 바로 아래에 붙어서 따라온다 (12-21) */
+                position: sticky; top: var(--header-h, 0px); z-index: 9; box-shadow: 0 2px 8px rgba(15,23,42,.12); }
   .notice-bar.warn { background: linear-gradient(90deg, #f97316, #f59e0b); }
   .notice-bar .notice-inner { align-items: center; padding: 12px 20px; }
   .notice-bar .notice-icon { font-size: 18px; }
@@ -1340,6 +1342,18 @@
     } catch { /* 공지는 없어도 서비스는 그대로 */ }
   }
   loadNotice();
+
+  // 헤더·공지 높이를 CSS 변수로 (공지가 헤더 바로 아래에 붙고, 옆 패널이 공지에 가리지 않게)
+  const syncBarHeights = () => {
+    const root = document.documentElement.style;
+    root.setProperty("--header-h", `${document.querySelector("header").offsetHeight}px`);
+    root.setProperty("--notice-h", `${$("#notice-bar").hidden ? 0 : $("#notice-bar").offsetHeight}px`);
+  };
+  try {
+    const ro = new ResizeObserver(syncBarHeights);
+    ro.observe(document.querySelector("header")); ro.observe($("#notice-bar"));
+  } catch { window.addEventListener("resize", syncBarHeights); }
+  syncBarHeights();
 
   // ---------- 관리자 ----------
   let adminUser = null;   // 로그인한 관리자 아이디 (쿠키는 HttpOnly라 화면은 /api/admin/me 로만 확인)
