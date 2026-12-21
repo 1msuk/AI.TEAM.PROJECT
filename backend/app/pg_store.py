@@ -187,7 +187,7 @@ class PgStore:
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT owner_id, user_input, {school_col} FROM chat_logs"
-                " WHERE answer_mode = 'grounded' AND created_at >= now() - make_interval(days => %s)"
+                " WHERE answer_mode = 'grounded' AND scope <> 'mine' AND created_at >= now() - make_interval(days => %s)"
                 " ORDER BY id DESC LIMIT %s", (days, limit)
             ).fetchall()
         return [(r[0], r[1], r[2]) for r in rows]
@@ -207,20 +207,32 @@ class PgStore:
                 (log_id, owner_id, rating, comment),
             )
 
+    def count_questions_since(self, since, owner_id: str | None = None) -> int:
+        """하루 질문 제한용 (store.py와 같은 의미)."""
+        sql = ("SELECT COUNT(*) FROM chat_logs WHERE created_at >= %s"
+               " AND COALESCE(answer_mode, '') NOT IN ('crisis', 'moderated')")
+        params: list = [since]
+        if owner_id is not None:
+            sql += " AND owner_id = %s"
+            params.append(owner_id)
+        with self._pool.connection() as conn:
+            return int(conn.execute(sql, params).fetchone()[0])
+
     def recent_logs(self, limit: int = 30) -> list[dict]:
         """대시보드 '최근 질문과 답변' 목록 (store.py와 같은 형식). 사용자 ID는 내보내지 않는다."""
         school_col = "l.school" if self._has_school else "NULL"
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT l.id, l.created_at, {school_col}, l.user_input, l.ai_output, l.answer_mode, l.found,"
-                " l.latency_ms, l.sources_json,"
+                " l.latency_ms, l.sources_json, l.scope,"
                 " COUNT(f.id) FILTER (WHERE f.rating = 1), COUNT(f.id) FILTER (WHERE f.rating = -1),"
                 " COALESCE(array_agg(f.comment) FILTER (WHERE f.comment IS NOT NULL AND f.comment <> ''), '{}')"
                 " FROM chat_logs l LEFT JOIN feedback f ON f.log_id = l.id"
                 " GROUP BY l.id ORDER BY l.id DESC LIMIT %s", (limit,)
             ).fetchall()
         return [_log_dict(r[0], r[1].isoformat(timespec="seconds") if hasattr(r[1], "isoformat") else r[1],
-                          r[2], r[3], r[4], r[5], bool(r[6]), r[7], r[8] or [], r[9], r[10], list(r[11] or []))
+                          r[2], r[3], r[4], r[5], bool(r[6]), r[7], r[8] or [], r[10], r[11], list(r[12] or []),
+                          scope=r[9])
                 for r in rows]
 
     def stats(self, days: int = 7) -> dict:

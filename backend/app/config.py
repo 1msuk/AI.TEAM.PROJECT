@@ -87,6 +87,13 @@ class Settings:
     max_pages: int = field(default_factory=lambda: _env_int("MAX_PAGES", 30))
     max_files_per_user: int = field(default_factory=lambda: _env_int("MAX_FILES_PER_USER", 5))
 
+    # 하루 질문 제한 (한국 시간 자정에 초기화). Gemini 무료 한도와 비용을 지키기 위한 값이다.
+    # 0이면 제한 없음. 상담 안내·표현 안내 답변은 세지 않는다. 화면(API·Streamlit)에서만 적용하고
+    # 평가 도구(tools/evaluate.py)에는 적용하지 않는다.
+    daily_question_limit: int = field(default_factory=lambda: _env_int("DAILY_QUESTION_LIMIT", 10))  # 사용자 1명
+    daily_ip_limit: int = field(default_factory=lambda: _env_int("DAILY_IP_LIMIT", 50))              # 같은 IP
+    daily_total_limit: int = field(default_factory=lambda: _env_int("DAILY_TOTAL_LIMIT", 300))       # 서비스 전체
+
     # 검색 설정 (Day 10 실험에서 조정할 값)
     chunk_chars: int = field(default_factory=lambda: _env_int("CHUNK_CHARS", 400))
     top_k: int = field(default_factory=lambda: _env_int("TOP_K", 3))

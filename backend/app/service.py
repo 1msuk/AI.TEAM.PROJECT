@@ -5,10 +5,12 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 import time
+from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import Settings
@@ -31,8 +33,15 @@ class UserInputError(ValueError):
     """사용자가 고칠 수 있는 입력 오류 (HTTP 400)."""
 
 
+class RateLimitError(UserInputError):
+    """하루 질문 수를 넘음 (API는 429로 돌려준다)."""
+
+
 class NotFoundError(LookupError):
     """없는 자료이거나 권한이 없는 자료 (HTTP 404). 존재 여부를 알려 주지 않기 위해 둘을 구분하지 않는다."""
+
+
+KST = timezone(timedelta(hours=9))
 
 
 @dataclass
@@ -41,6 +50,8 @@ class QAService:
     store: Store
     index: BM25Index
     generator: Generator
+    _ip_counts: dict = field(default_factory=dict, init=False, repr=False)
+    _ip_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
 
     # ---------- 색인 ----------
     def reindex(self) -> None:
@@ -137,7 +148,9 @@ class QAService:
             return {d.id for d in docs if d.scope == "user" and d.owner_id == owner_id}
         return {d.id for d in docs}
 
-    def ask(self, owner_id: str, question: str, scope: str = "all", school: str | None = None) -> dict:
+    def ask(self, owner_id: str, question: str, scope: str = "all", school: str | None = None, *,
+            limit: bool = False, client_ip: str | None = None) -> dict:
+        """limit=True(화면에서 온 질문)이면 하루 질문 제한을 적용한다. 넘으면 RateLimitError."""
         question = (question or "").strip()
         if not question:
             raise UserInputError("질문을 입력해 주세요.")
@@ -157,6 +170,10 @@ class QAService:
         if flagged:
             return self._fixed_reply(owner_id, scope, question, school, safety.message(flagged, is_english(question)),
                                      flagged, started)
+
+        # 하루 질문 제한: 상담 안내는 제한보다 먼저 처리해, 한도를 넘은 사람도 항상 받게 한다.
+        if limit:
+            self._check_daily_limit(owner_id, client_ip)
 
         # 2) "내 자료 요약해줘", "내가 올린 PDF에서…"처럼 내 자료를 가리키면 범위를 '내 자료'로 바꾼다.
         my_docs = [d for d in self.store.list_documents(owner_id) if d.scope == "user" and d.owner_id == owner_id]
@@ -223,12 +240,23 @@ class QAService:
                 found = generated.found and bool(relevant)
                 if generated.mode == GENERAL:
                     answer, mode = generated.text, GENERAL
+                    # 일반 대화 답변은 근거 자료가 없으므로 학점·날짜·금액 같은 학사 숫자를 말하면 안 된다.
+                    # ("졸업은 보통 130학점이에요"처럼 학교마다 다른 값을 일반 지식인 척 답하는 것을 막는다)
+                    guessed = general_fact_numbers(answer, question)
+                    if guessed:
+                        log.warning("일반 대화 답변에 근거 없는 학사 숫자가 있어 버림: %s", sorted(guessed))
+                        answer, mode = "", NOT_FOUND
                 if found:
-                    used = [relevant[i - 1] for i in generated.cited] or relevant[:1]
                     answer = generated.text
+                    # AI가 [n] 번호를 빠뜨리면 예전에는 1번 자료를 출처로 붙였다 (엉뚱한 파일이 근거로 보이던 원인).
+                    # 이제는 답변 단어가 실제로 많이 겹치는 자료만 출처로 쓰고, 그런 자료가 없으면 답을 버린다.
+                    used = [relevant[i - 1] for i in generated.cited] or sources_by_overlap(answer, relevant)
+                    if not used:
+                        log.warning("출처 번호도 없고 답변과 겹치는 자료도 없어 답변을 버림")
+                        found = False
                     # AI 답변 안전장치: 자료와 질문 어디에도 없는 숫자(학점, 날짜, 금액)가 있으면 지어낸 것으로 본다.
                     # 기준을 느슨하게 해 관련 낮은 자료가 넘어갈 때 "졸업 130학점 [1]" 같은 답을 막는다.
-                    if is_llm:
+                    if found and is_llm:
                         invented = unsupported_numbers(answer, [h.chunk.text for h in relevant],
                                                        f"{question} {search_query}")
                         if invented:
@@ -269,6 +297,26 @@ class QAService:
             "prompt_version": self.settings.prompt_version,
         }
 
+    def _check_daily_limit(self, owner_id: str, client_ip: str | None) -> None:
+        cfg = self.settings
+        now = datetime.now(KST)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        if cfg.daily_total_limit and self.store.count_questions_since(day_start) >= cfg.daily_total_limit:
+            raise RateLimitError("오늘 서비스 전체 질문 수가 한도에 도달했어요. 내일 다시 이용해 주세요.")
+        if cfg.daily_question_limit and \
+                self.store.count_questions_since(day_start, owner_id) >= cfg.daily_question_limit:
+            raise RateLimitError(f"질문은 하루 {cfg.daily_question_limit}개까지 할 수 있어요. "
+                                 "내일(자정 이후) 다시 물어봐 주세요.")
+        if cfg.daily_ip_limit and client_ip:
+            # IP별 횟수는 서버 메모리에만 센다 (재시작하면 초기화). 브라우저 ID를 바꿔 가며 묻는 것을 막는 용도.
+            with self._ip_lock:
+                key = (day_start.date().isoformat(), client_ip)
+                if self._ip_counts.get(key, 0) >= cfg.daily_ip_limit:
+                    raise RateLimitError("이 네트워크에서 오늘 질문할 수 있는 수를 넘었어요. 내일 다시 이용해 주세요.")
+                if key[0] not in {k[0] for k in self._ip_counts}:
+                    self._ip_counts.clear()   # 날짜가 바뀌면 어제 기록은 버린다
+                self._ip_counts[key] = self._ip_counts.get(key, 0) + 1
+
     def _fixed_reply(self, owner_id: str, scope: str, question: str, school: str | None, answer: str, mode: str,
                      started: float) -> dict:
         """AI를 부르지 않고 정해진 문장으로 답한다 (위기 안내, 부적절한 표현 안내, 올린 자료 없음)."""
@@ -298,7 +346,21 @@ class QAService:
     def recent_logs(self, limit: int = 30) -> list[dict]:
         """대시보드용 최근 질문·답변·피드백. 누구나 보는 화면이므로 질문·의견 속 긴 숫자(학번·전화번호)와 이메일은 가린다."""
         items = self.store.recent_logs(limit)
+        school_ids = {d.id for d in self.store.list_documents(SCHOOL_OWNER) if d.scope == "school"}
         for it in items:
+            # 사용자가 올린 자료로 답한 질문(내 자료 범위이거나 근거가 학교 자료가 아님)은 질문·답변 모두 가린다.
+            # 대시보드는 누구나 보므로, 남의 PDF 요약이 그대로 보이면 개인 자료가 새어 나간다.
+            private = it.pop("scope", None) == "mine" or any(
+                s.get("document_id") and s["document_id"] not in school_ids for s in it["sources"])
+            for s in it["sources"]:
+                s.pop("document_id", None)
+            it["sources"] = it["sources"][:3]
+            if private:
+                it["question"] = PRIVATE_QUESTION
+                it["answer"] = PRIVATE_ANSWER
+                it["sources"] = []
+                it["feedback"]["comments"] = []
+                continue
             if it["mode"] == safety.CRISIS:   # 위기 신호가 담긴 글은 공개 화면에 내용을 보이지 않는다
                 it["question"] = "(상담 연락처를 안내한 질문 · 내용 비공개)"
                 it["feedback"]["comments"] = []
@@ -385,6 +447,34 @@ _MY_DOCS_RE = re.compile(
     re.IGNORECASE,
 )
 _SUMMARY_RE = re.compile(r"요약|정리해|핵심|간추|줄여|무슨\s*내용|어떤\s*내용|내용\s*(알려|설명|뭐)|summar", re.IGNORECASE)
+
+
+PRIVATE_QUESTION = "(내 자료에 대한 질문 · 내용 비공개)"
+PRIVATE_ANSWER = "(사용자가 올린 자료를 바탕으로 한 답변이라 공개하지 않아요)"
+
+
+# 학교마다 값이 다른 학사 숫자: 학점·점수·금액·날짜·기간·비율·횟수
+_FACT_NUMBER_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:학점|점|원|만\s*원|천\s*원|월|일|%|퍼센트|학기|학년도|년|회|주|시간)")
+
+
+def general_fact_numbers(answer: str, question: str) -> set[str]:
+    """일반 대화 답변 속 학사 숫자 중 질문에 없는 것. 비어 있으면 통과."""
+    asked = {_norm_number(n) for n in numbers_in(question)}
+    return {n for n in _FACT_NUMBER_RE.findall(answer) if _norm_number(n) not in asked}
+
+
+def sources_by_overlap(answer: str, hits: list[SearchHit], min_ratio: float = 0.5, limit: int = 2) -> list[SearchHit]:
+    """출처 번호 없는 답변의 근거 찾기: 답변 단어의 min_ratio 이상이 들어 있는 자료만, 많이 겹치는 순으로."""
+    words = set(tokenize(answer))
+    if not words:
+        return []
+    scored = []
+    for h in hits:
+        ratio = len(words & set(tokenize(h.chunk.text))) / len(words)
+        if ratio >= min_ratio:
+            scored.append((ratio, h))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [h for _, h in scored[:limit]]
 
 
 def mentions_my_documents(question: str) -> bool:

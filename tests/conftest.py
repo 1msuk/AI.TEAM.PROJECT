@@ -46,6 +46,8 @@ def settings(request, tmp_path: Path) -> Settings:
         school_data_dir=SAMPLE_DIR,
         llm_provider="none",
         verify_answers=False,
+        # 하루 질문 제한은 tests/test_w1_safety.py에서만 켜서 확인한다.
+        daily_question_limit=0, daily_ip_limit=0, daily_total_limit=0,
     )
 
 
