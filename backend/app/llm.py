@@ -41,6 +41,24 @@ Write school names in Korean: Keimyung=계명대, Kyungpook=경북대, Yeungnam=
 Daegu Catholic=대구가톨릭대, Kumoh=금오공대.
 If the message is a greeting or not about a university, output it translated into natural Korean."""
 
+REWRITE_PROMPT = """학사 챗봇의 대화 기록과 마지막 질문을 받는다. 마지막 질문이 앞 대화에 기대고 있으면
+("그거", "27년도거는?", "아까 그거", "전과 아니야?") 앞 대화를 참고해 혼자서도 뜻이 통하는 한국어 질문 한 문장으로 바꾼다.
+학교 이름, 학년도·학기, 주제(휴학, 장학금, 전과 등)를 빠뜨리지 말고 넣는다.
+앞 대화의 답변 내용(날짜, 학점, 금액)은 질문에 넣지 않는다. 새로운 사실을 지어내지 않는다.
+이미 혼자서 뜻이 통하면 그대로 쓴다. 설명이나 따옴표 없이 질문 한 줄만 출력한다."""
+
+
+def format_history(history: list[dict], question: str) -> str:
+    """질문 재작성용 입력: [이전 대화] 사용자/도우미 줄 + [마지막 질문]."""
+    lines = ["[이전 대화]"]
+    for turn in history:
+        lines.append(f"사용자: {turn.get('q', '')}")
+        if turn.get("a"):
+            lines.append(f"도우미: {turn['a']}")
+    lines += ["[마지막 질문]", question]
+    return "\n".join(lines)
+
+
 # 영어 질문에 붙이는 답변 언어 지시. 형식 표시([1], NOT_FOUND, [일반])는 그대로 두어 서버가 해석할 수 있게 한다.
 ENGLISH_DIRECTIVE = (
     "\n\n[답변 언어] 학생이 영어로 질문했다. 답변 본문은 자연스러운 영어로 쓴다. "
@@ -134,6 +152,10 @@ class AnthropicGenerator:
         """영어 질문 → 한국어 검색어 (한 줄)."""
         return _first_line(self._complete(TRANSLATE_PROMPT, question, 120))
 
+    def rewrite_query(self, question: str, history: list[dict]) -> str:
+        """이어지는 질문 → 혼자서도 뜻이 통하는 질문 (한 줄)."""
+        return _first_line(self._complete(REWRITE_PROMPT, format_history(history, question), 120))
+
     def _complete(self, system: str, user: str, max_tokens: int) -> str:
         body = {
             "model": self.model,
@@ -177,6 +199,10 @@ class GeminiGenerator:
         """영어 질문 → 한국어 검색어 (한 줄). 생각 토큰도 한도에 들어가므로 넉넉히 둔다."""
         return _first_line(self._complete(TRANSLATE_PROMPT, question, 512))
 
+    def rewrite_query(self, question: str, history: list[dict]) -> str:
+        """이어지는 질문 → 혼자서도 뜻이 통하는 질문 (한 줄)."""
+        return _first_line(self._complete(REWRITE_PROMPT, format_history(history, question), 512))
+
     def _complete(self, system: str, user: str, max_tokens: int) -> str:
         config: dict = {"temperature": 0, "maxOutputTokens": max_tokens}
         # Gemini 3 이후 모델은 답하기 전에 '생각'을 하고, 생각 토큰도 출력 한도에 들어간다.
@@ -218,7 +244,7 @@ class GeminiGenerator:
 def _first_line(text: str) -> str:
     """번역 결과에서 첫 줄만 쓰고 따옴표를 벗긴다. 검색어가 길어지지 않게 100자로 자른다."""
     line = next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "")
-    return line.strip("\"'“”‘’`")[:100]
+    return line.strip("\"'“”‘’`")[:150]
 
 
 def _gemini_error_hint(resp: httpx.Response) -> str:

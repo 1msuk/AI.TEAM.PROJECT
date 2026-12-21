@@ -31,10 +31,17 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 WEB_DIR = ROOT_DIR / "frontend"
 
 
+class Turn(BaseModel):
+    q: str = Field(..., max_length=2000)
+    a: str = Field("", max_length=4000)
+
+
 class AskIn(BaseModel):
     question: str = Field(..., max_length=2000)
     scope: str = "all"
     school: str | None = Field(None, max_length=40, description="학교 이름(파일명 앞부분). 비우면 전체 학교")
+    history: list[Turn] = Field(default_factory=list, max_length=6,
+                                description="최근 대화(오래된 것부터). 이어지는 질문을 이해하는 데만 쓰고 저장하지 않음")
 
 
 class FeedbackIn(BaseModel):
@@ -99,7 +106,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/ask")
     def ask(body: AskIn, request: Request, user: str = Depends(user_dep), svc: QAService = Depends(service_dep)):
-        return svc.ask(user, body.question, body.scope, body.school, limit=True, client_ip=client_ip(request))
+        return svc.ask(user, body.question, body.scope, body.school, limit=True, client_ip=client_ip(request),
+                       history=[t.model_dump() for t in body.history])
 
     @app.get("/api/schools")
     def schools(svc: QAService = Depends(service_dep)):
