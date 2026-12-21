@@ -361,7 +361,9 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 | POST | `/api/documents` | PDF 업로드 (multipart `file`) |
 | DELETE | `/api/documents/{id}` | 내 자료 삭제 (학교 자료는 삭제 불가) |
 | GET | `/api/documents/{id}/file` | 원본 PDF (내 자료 또는 학교 자료만) |
-| GET | `/api/stats` | 대시보드 집계 (질문 원문은 포함하지 않음) |
+| GET | `/api/notice` | 공지 배너 (모두) |
+| GET | `/api/admin/stats` | 대시보드 집계 (관리자 로그인 필요, 질문 원문은 포함하지 않음) |
+| GET | `/api/admin/logs` | 대시보드 최근 질문과 답변 (관리자 로그인 필요) |
 
 
 ## 학교 자료

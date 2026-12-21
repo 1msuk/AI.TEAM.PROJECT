@@ -65,10 +65,11 @@ def test_dashboard_keeps_school_answers_and_drops_internal_fields(settings):
     assert "scope" not in item and all("document_id" not in s for s in item["sources"])
 
 
-def test_api_logs_hide_private(client, sample_pdf):
+def test_api_logs_hide_private(staff, sample_pdf):
+    client = staff   # 대시보드는 관리자만 본다
     client.post("/api/documents", headers=headers(), files={"file": ("내것.pdf", sample_pdf, "application/pdf")})
     client.post("/api/ask", headers=headers(), json={"question": "휴학 신청은 언제", "scope": "mine"})
-    item = client.get("/api/logs").json()["items"][0]
+    item = client.get("/api/admin/logs").json()["items"][0]
     assert item["question"] == PRIVATE_QUESTION and item["answer"] == PRIVATE_ANSWER
 
 

@@ -16,7 +16,8 @@
 
   [사용하는 서버 API] (backend/app/main.py)
     POST /api/ask · POST /api/feedback · GET/POST /api/documents
-    DELETE /api/documents/{id} · GET /api/documents/{id}/file · GET /api/stats
+    DELETE /api/documents/{id} · GET /api/documents/{id}/file · GET /api/notice
+    관리자만: /api/admin/* (대시보드 stats·logs, 공지, 질문 제한, 기록 삭제)
 
   [주의] 브라우저 코드는 누구나 볼 수 있으므로 API 키 등 비밀값을 넣지 마세요.
   ============================================================================
@@ -262,6 +263,25 @@
   .notice-inner { max-width: 1040px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: flex-start; gap: 10px; }
   .notice-inner p { margin: 0; flex: 1; font-size: 14px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; word-break: keep-all; }
   .notice-close { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 0 4px; }
+  /* 공지 배너 (12-21): 화면 위에 띠처럼, '오늘 하루 보지 않기' 버튼 */
+  .notice-bar { background: linear-gradient(90deg, var(--primary), #6366f1); border-bottom: 0; color: #fff; }
+  .notice-bar.warn { background: linear-gradient(90deg, #f97316, #f59e0b); }
+  .notice-bar .notice-inner { align-items: center; padding: 12px 20px; }
+  .notice-bar .notice-icon { font-size: 18px; }
+  .notice-bar .notice-inner p { font-size: 15px; color: #fff; }
+  .notice-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .notice-today { border: 1px solid rgba(255,255,255,.7); background: rgba(255,255,255,.15); color: #fff; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 5px 10px; cursor: pointer; white-space: nowrap; }
+  .notice-today:hover { background: rgba(255,255,255,.28); }
+  .notice-bar .notice-close { color: #fff; opacity: .85; }
+  html[data-theme="dark"] .notice-bar { background: linear-gradient(90deg, #3730a3, #4f46e5); }
+  html[data-theme="dark"] .notice-bar.warn { background: linear-gradient(90deg, #9a3412, #b45309); }
+  @media (max-width: 640px) {
+    .notice-bar .notice-inner { flex-wrap: wrap; padding: 10px 14px; }
+    .notice-bar .notice-inner p { flex-basis: calc(100% - 34px); font-size: 14px; }
+    .notice-actions { width: 100%; justify-content: flex-end; }
+  }
+  /* 관리자만 보이는 메뉴 (대시보드) */
+  .admin-only[hidden] { display: none !important; }
   html[data-theme="dark"] .notice-bar { border-bottom-color: #33427a; }
   html[data-theme="dark"] .notice-bar.warn { background: #2a2113; border-bottom-color: #4a3a17; }
   /* 관리자 */
@@ -274,7 +294,8 @@
   .admin-form .btn { justify-self: start; }
   .admin-msg { margin: 0; font-size: 13px; color: var(--muted); min-height: 1em; }
   .admin-msg.err { color: var(--bad); } .admin-msg.ok { color: var(--ok); }
-  .admin-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font-weight: 700; }
+  .admin-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; font-weight: 700; }
+  #admin-who { flex: 1; }
   .admin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
   .admin-hash summary { cursor: pointer; font-weight: 700; }
   .admin-hash textarea { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
@@ -412,7 +433,7 @@
     <nav class="top-nav" aria-label="주 메뉴">
       <button class="nav-link active" data-tab="ask">질문하기</button>
       <button class="nav-link" data-tab="docs">자료</button>
-      <button class="nav-link" data-tab="stats">대시보드</button>
+      <button class="nav-link admin-only" data-tab="stats" hidden>대시보드</button>
     </nav>
     <!-- 다크 모드 전환 (선택은 브라우저에 저장, 처음엔 휴대폰·PC 설정을 따름) -->
     <button class="theme-btn" id="theme-btn" type="button" aria-label="다크 모드 켜기" title="다크 모드 켜기">
@@ -427,7 +448,10 @@
   <div class="notice-inner">
     <span class="notice-icon" aria-hidden="true">📢</span>
     <p id="notice-text"></p>
-    <button type="button" class="notice-close" id="notice-close" aria-label="공지 닫기">✕</button>
+    <div class="notice-actions">
+      <button type="button" class="notice-today" id="notice-today">오늘 하루 보지 않기</button>
+      <button type="button" class="notice-close" id="notice-close" aria-label="공지 닫기">✕</button>
+    </div>
   </div>
 </div>
 
@@ -602,6 +626,7 @@
     <div id="admin-panel" hidden>
       <div class="admin-head">
         <span id="admin-who"></span>
+        <button class="btn outline" type="button" data-tab="stats">📊 대시보드 보기</button>
         <button class="btn outline" type="button" id="admin-logout">로그아웃</button>
       </div>
       <div class="admin-grid">
@@ -656,7 +681,7 @@
     <div class="foot-links">
       <button data-tab="ask">질문하기</button>
       <button data-tab="docs">자료</button>
-      <button data-tab="stats">대시보드</button>
+      <button class="admin-only" data-tab="stats" hidden>대시보드</button>
       <button data-tab="admin">관리자</button>
     </div>
   </div>
@@ -674,7 +699,7 @@
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
     자료
   </button>
-  <button data-tab="stats">
+  <button class="admin-only" data-tab="stats" hidden>
     <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v2M12 10v7M17 6v11"/></svg>
     대시보드
   </button>
@@ -764,6 +789,7 @@
   // 2. 탭 전환 — [data-tab] 이 붙은 모든 버튼(헤더·하단 탭바·푸터·히어로)이 같은 동작
   // ==========================================================================
   function showTab(name) {
+    if (name === "stats" && !adminUser) name = "admin";   // 대시보드는 관리자만 (서버도 /api/admin/stats 에서 막음)
     document.querySelectorAll(".nav-link, .bottom-nav button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.id === `tab-${name}`));
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1260,7 +1286,7 @@
   async function loadStats() {
     $("#kpis").replaceChildren(el("span", { class: "spinner" }));
     try {
-      const s = await (await api("/api/stats")).json();
+      const s = await adminApi("/api/admin/stats");
 
       $("#kpis").replaceChildren(
         kpi("전체 질문 수", s.questions, ["state", `피드백 ${s.feedback_count}건` + (s.general_rate != null ? ` · 일반 답변 ${pct(s.general_rate)}` : "")]),
@@ -1285,20 +1311,33 @@
 
       loadLogs();
       $("#updated").textContent = `마지막 갱신: ${new Date(s.updated_at).toLocaleString("ko-KR")} · 표본이 적을 때는 비율을 조심해서 해석하세요.`;
-    } catch (err) { $("#kpis").replaceChildren(el("p", { class: "error" }, err.message)); }
+    } catch (err) {
+      if (err.status === 401) { loadAdmin(); return; }   // 로그인이 풀렸으면 관리자 화면으로
+      $("#kpis").replaceChildren(el("p", { class: "error" }, err.message));
+    }
   }
   // ---------- 공지 배너 (모두) ----------
-  const NOTICE_SEEN = "notice_closed";
+  const NOTICE_SEEN = "notice_closed";        // ✕: 이 창(탭)을 닫을 때까지
+  const NOTICE_TODAY = "notice_hide_today";   // 오늘 하루 보지 않기: 내 컴퓨터 날짜로 오늘까지
+  const todayStr = () => new Date().toLocaleDateString("sv-SE");   // YYYY-MM-DD (현지 날짜)
   async function loadNotice() {
     try {
       const n = await (await fetch("/api/notice")).json();
       const key = n.enabled ? `${n.updated_at}|${n.text}` : "";
-      let closed = null; try { closed = sessionStorage.getItem(NOTICE_SEEN); } catch {}
-      $("#notice-bar").hidden = !n.enabled || closed === key;
+      let closed = null, today = null;
+      try { closed = sessionStorage.getItem(NOTICE_SEEN); } catch {}
+      try { today = JSON.parse(localStorage.getItem(NOTICE_TODAY) || "null"); } catch {}
+      // 공지 내용이 바뀌면(key가 달라지면) 다시 보여 준다
+      const hiddenToday = today && today.key === key && today.day === todayStr();
+      $("#notice-bar").hidden = !n.enabled || closed === key || hiddenToday;
       if (!n.enabled) return;
       $("#notice-text").textContent = n.text;
       $("#notice-bar").classList.toggle("warn", n.level === "warn");
       $("#notice-close").onclick = () => { $("#notice-bar").hidden = true; try { sessionStorage.setItem(NOTICE_SEEN, key); } catch {} };
+      $("#notice-today").onclick = () => {
+        $("#notice-bar").hidden = true;
+        try { localStorage.setItem(NOTICE_TODAY, JSON.stringify({ key, day: todayStr() })); } catch {}
+      };
     } catch { /* 공지는 없어도 서비스는 그대로 */ }
   }
   loadNotice();
@@ -1317,12 +1356,18 @@
   }
   function setMsg(id, text, kind = "") { const m = $(id); m.textContent = text; m.className = `admin-msg ${kind}`; }
 
+  /** 로그인 상태에 따라 '대시보드' 메뉴를 보이거나 숨긴다 */
+  function setAdmin(user) {
+    adminUser = user;
+    document.querySelectorAll(".admin-only").forEach((b) => { b.hidden = !user; });
+    if (!user && $("#tab-stats").classList.contains("active")) showTab("admin");
+  }
   async function loadAdmin() {
     try { renderAdmin(await adminApi("/api/admin/me")); }
-    catch { adminUser = null; $("#admin-login").hidden = false; $("#admin-panel").hidden = true; }
+    catch { setAdmin(null); $("#admin-login").hidden = false; $("#admin-panel").hidden = true; }
   }
   function renderAdmin(me) {
-    adminUser = me.username;
+    setAdmin(me.username);
     $("#admin-login").hidden = true; $("#admin-panel").hidden = false;
     $("#admin-who").textContent = `👤 ${me.username} 님으로 로그인함`;
     $("#notice-input").value = me.notice.text || "";
@@ -1343,7 +1388,7 @@
   });
   $("#admin-logout").addEventListener("click", async () => {
     try { await adminApi("/api/admin/logout", { method: "POST" }); } catch {}
-    adminUser = null; loadAdmin();
+    setAdmin(null); loadAdmin();
   });
   $("#notice-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1351,7 +1396,7 @@
       await adminApi("/api/admin/notice", { method: "PUT", body: JSON.stringify({
         text: $("#notice-input").value, level: $("#notice-level").value, enabled: $("#notice-enabled").checked }) });
       setMsg("#notice-msg", "저장했어요. 사이트 맨 위에 바로 반영돼요.", "ok");
-      try { sessionStorage.removeItem(NOTICE_SEEN); } catch {}
+      try { sessionStorage.removeItem(NOTICE_SEEN); localStorage.removeItem(NOTICE_TODAY); } catch {}
       loadNotice();
     } catch (err) { setMsg("#notice-msg", err.message, "err"); if (err.status === 401) loadAdmin(); }
   });
@@ -1369,10 +1414,10 @@
     try {
       await adminApi(`/api/admin/logs/${it.id}`, { method: "DELETE" });
       logItems = logItems.filter((x) => x.id !== it.id); renderLogs();
-    } catch (err) { alert(err.message); if (err.status === 401) { adminUser = null; renderLogs(); } }
+    } catch (err) { alert(err.message); if (err.status === 401) loadAdmin(); }
   }
   // 대시보드를 열기 전에 로그인 상태를 미리 확인해 둔다 (조용히, 실패해도 무시)
-  adminApi("/api/admin/me").then((me) => { adminUser = me.username; }).catch(() => {});
+  adminApi("/api/admin/me").then((me) => setAdmin(me.username)).catch(() => setAdmin(null));
 
   // 계정 해시 만들기: 서버 admin.py 와 같은 PBKDF2-SHA256 (200,000회), 브라우저 안에서만 계산
   $("#hash-form").addEventListener("submit", async (e) => {
@@ -1399,7 +1444,7 @@
   async function loadLogs() {
     $("#logs").replaceChildren(el("span", { class: "spinner" }));
     try {
-      logItems = (await (await api("/api/logs?limit=50")).json()).items || [];
+      logItems = (await adminApi("/api/admin/logs?limit=50")).items || [];
       renderLogs();
     } catch (err) { $("#logs").replaceChildren(el("p", { class: "error" }, err.message)); }
   }

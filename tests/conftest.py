@@ -61,6 +61,23 @@ def client(settings: Settings):
         yield c
 
 
+ADMIN_ID, ADMIN_PW = "tester", "test-admin-pw"
+
+
+@pytest.fixture
+def staff(settings: Settings):
+    """관리자로 로그인한 클라이언트. 대시보드(/api/admin/stats, /api/admin/logs)는 관리자만 본다."""
+    from fastapi.testclient import TestClient
+
+    from app import admin
+    from app.main import create_app
+
+    stored = admin.hash_password(ADMIN_PW, iterations=1000)
+    with TestClient(create_app(replace(settings, admin_users=f"{ADMIN_ID}:{stored}"))) as c:
+        assert c.post("/api/admin/login", json={"username": ADMIN_ID, "password": ADMIN_PW}).status_code == 200
+        yield c
+
+
 def headers(user: str = USER_A) -> dict[str, str]:
     return {"X-User-Id": user}
 

@@ -83,7 +83,8 @@ def test_upload_rejects_non_pdf_and_limits(client, settings, sample_pdf):
     assert first.json()["id"] == again.json()["id"]
 
 
-def test_feedback_is_saved_and_only_by_owner(client):
+def test_feedback_is_saved_and_only_by_owner(staff):
+    client = staff   # 대시보드는 관리자만 본다
     log_id = client.post("/api/ask", json={"question": "휴학하려면 뭐 해야 돼?"}, headers=headers(USER_A)).json()["log_id"]
     assert client.post("/api/feedback", json={"log_id": log_id, "rating": 1}, headers=headers(USER_A)).status_code == 204
     # 다시 누르면 마지막 선택으로 바뀐다
@@ -91,14 +92,15 @@ def test_feedback_is_saved_and_only_by_owner(client):
     assert client.post("/api/feedback", json={"log_id": log_id, "rating": 1}, headers=headers(USER_B)).status_code == 404
     assert client.post("/api/feedback", json={"log_id": log_id, "rating": 5}, headers=headers(USER_A)).status_code == 400
 
-    stats = client.get("/api/stats").json()
+    stats = client.get("/api/admin/stats").json()
     assert stats["questions"] >= 1 and stats["feedback_count"] == 1 and stats["helpful_rate"] == 0.0
 
 
-def test_stats_aggregates_without_raw_questions(client):
+def test_stats_aggregates_without_raw_questions(staff):
+    client = staff   # 대시보드는 관리자만 본다
     client.post("/api/ask", json={"question": "중간고사 언제야?"}, headers=headers())
     client.post("/api/ask", json={"question": "기숙사 통금"}, headers=headers())
-    stats = client.get("/api/stats").json()
+    stats = client.get("/api/admin/stats").json()
     assert stats["questions"] == 2 and stats["found_rate"] == 0.5
     assert stats["by_prompt_version"][0]["prompt_version"] == "v1"
     assert "중간고사" not in str(stats)

@@ -226,12 +226,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return FileResponse(path, media_type="application/pdf",
                             headers={"Content-Disposition": "inline"}, filename=doc.filename)
 
-    @app.get("/api/stats")
-    def stats(svc: QAService = Depends(service_dep)):
+    # 대시보드는 관리자만 본다 (12-21). 관리자 쿠키는 /api/admin 아래로만 보내지므로 주소도 그 아래에 둔다.
+    @app.get("/api/admin/stats")
+    def stats(_: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
         return svc.store.stats()
 
-    @app.get("/api/logs")
-    def recent_logs(limit: int = 30, svc: QAService = Depends(service_dep)):
+    @app.get("/api/admin/logs")
+    def recent_logs(limit: int = 30, _: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
         """대시보드 '최근 질문과 답변'. 사용자 ID는 빼고, 긴 숫자·이메일은 가려서 보낸다."""
         return {"items": svc.recent_logs(max(1, min(limit, 100)))}
 
