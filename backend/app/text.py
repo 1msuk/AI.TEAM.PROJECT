@@ -99,6 +99,22 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
 _VARIANT_TO_CANON = {v: canon for canon, variants in SYNONYMS.items() for v in variants}
 
 
+# 질문 표현 → 학교 자료의 말. 낱말 하나가 아니라 '무엇을 하려는지'로 판단해야 하는 경우라 질문에만 적용한다.
+# 예) "내 학점 어디서 봐"의 '학점'은 졸업학점이 아니라 성적 조회를 뜻한다 (장학금 자료만 찾던 문제, 2026-12-18 로그).
+QUERY_EXPANSIONS: list[tuple[re.Pattern, str]] = [
+    (re.compile(r"(학점|성적|점수).{0,8}(어디|조회|확인|보는|봐|볼\s*수|열람)"), "성적조회 성적 확인"),
+    (re.compile(r"등록금.{0,8}(언제|기간|납부|내야|내는|마감)"), "등록금 납부 기간 등록 기간"),
+    (re.compile(r"졸업.{0,8}(학점|몇)"), "졸업학점"),
+    (re.compile(r"휴학.{0,8}(몇\s*번|몇\s*학기|최대|얼마나|몇\s*년)"), "휴학 기간 통산"),
+]
+
+
+def expand_query(question: str) -> str:
+    """검색어에 학교 자료가 쓰는 말을 덧붙인다. 해당 없으면 그대로."""
+    extras = [terms for pattern, terms in QUERY_EXPANSIONS if pattern.search(question)]
+    return " ".join([question, *extras]) if extras else question
+
+
 def _canonical_extras(word: str) -> list[str]:
     """어절에 다른 이름(동의어)이 들어 있으면 표준어 토큰과 그 2-gram을 돌려준다."""
     extras: list[str] = []
