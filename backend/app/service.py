@@ -167,6 +167,7 @@ class QAService:
         error: str | None = None
         verified: bool | None = None
         answer, found, sources, mode = "", False, [], NOT_FOUND
+        understood, followups = "", []   # 화면용: AI가 이해한 질문, 이어서 물을 질문 (프롬프트 v3)
 
         # 1) 안전 점검: 자살·자해 신호는 상담 연락처, 욕설·비하는 정중한 안내. AI는 부르지 않는다.
         #    (AI가 이런 질문을 차단해 '오류'로 끝나던 문제도 함께 막는다)
@@ -264,6 +265,8 @@ class QAService:
         if relevant or call_without_hits:
             try:
                 generated = self.generator.generate(ask_text, relevant)
+                understood = getattr(generated, "understood", "") or ""
+                followups = list(getattr(generated, "followups", ()) or ())
                 # 자료가 하나도 없는데 근거형 답을 냈다면 지어낸 것이므로 버린다.
                 found = generated.found and bool(relevant)
                 if generated.mode == GENERAL:
@@ -305,6 +308,11 @@ class QAService:
         if not found and mode != GENERAL:
             answer = self._fallback_message(school, english=english, error=bool(error))
             sources = []
+            followups = []   # 찾지 못한 질문의 추천은 또 '찾지 못함'으로 이어지기 쉬워서 보여 주지 않는다
+        # 이어지는 질문은 앞 대화로 다시 쓴 질문이 더 정확하다. 원래 질문과 사실상 같으면 보여 주지 않는다.
+        understood = rewritten or understood
+        if _same_question(understood, question):
+            understood = ""
 
         latency_ms = int((time.perf_counter() - started) * 1000)
         log_id = self.store.add_log(
@@ -323,6 +331,8 @@ class QAService:
             "log_id": log_id,
             "latency_ms": latency_ms,
             "prompt_version": self.settings.prompt_version,
+            "understood": understood,   # "💡 이렇게 이해했어요" (없으면 빈 문자열)
+            "followups": followups,     # 이어서 물어보기 버튼 (최대 3개)
         }
 
     def _check_daily_limit(self, owner_id: str, client_ip: str | None) -> None:
@@ -627,6 +637,12 @@ def pick_my_document(question: str, docs: list[DocumentRow]):
         if hits > best_hits:
             best, best_hits = d, hits
     return best or max(docs, key=lambda d: d.created_at or "")
+
+
+def _same_question(a: str, b: str) -> bool:
+    """띄어쓰기·문장부호·물음표만 다른 같은 질문인지."""
+    norm = lambda t: re.sub(r"[\s?.!~,·]+", "", t or "")
+    return not a or norm(a) == norm(b)
 
 
 def mask_private(text: str | None) -> str:

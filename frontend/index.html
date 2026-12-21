@@ -242,6 +242,20 @@
   .crisis-calls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .crisis-calls .btn { text-decoration: none; font-size: 13px; }
   html[data-theme="dark"] .msg-a.crisis { border-color: #5b2424; background: #1f1416; }
+  /* 답변: 이해한 질문 · 소제목/목록 · 이어서 물어보기 */
+  .understood { font-size: 12px; color: var(--muted); margin-bottom: 8px; word-break: keep-all; }
+  .answer.structured { white-space: normal; }
+  .ans-h { font-weight: 800; margin: 10px 0 4px; }
+  .ans-h:first-child { margin-top: 0; }
+  .ans-list { margin: 0 0 4px; padding-left: 20px; }
+  .ans-list li { margin: 2px 0; line-height: 1.6; }
+  .ans-p { margin: 0 0 6px; }
+  .followups { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+  .followups-label { font-size: 12px; font-weight: 700; color: var(--muted); margin-right: 2px; }
+  .followup { border: 1px solid #c7d2fe; background: var(--primary-weak); color: var(--primary); font: inherit; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 999px; cursor: pointer; text-align: left; word-break: keep-all; }
+  .followup:hover { background: var(--primary); color: #fff; }
+  html[data-theme="dark"] .followup { border-color: #33427a; }
+  html[data-theme="dark"] .followup:hover { color: #0b1120; }
   .logs-card { margin-top: 16px; }
   .logs-card .card-title { flex-wrap: wrap; gap: 8px; }
   .log-filters { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -901,8 +915,10 @@
       card.append(el("div", { class: "answer" }, data.answer));
       return;
     }
+    // AI가 질문을 어떻게 알아들었는지 (엉뚱한 답이 나왔을 때 이유를 알 수 있게)
+    if (data.understood) card.append(el("div", { class: "understood" }, en ? `💡 Understood as: ${data.understood}` : `💡 이렇게 이해했어요: ${data.understood}`));
     if (general) card.append(el("span", { class: "general-badge", title: "학교 학사 자료를 찾아서 한 답변이 아닙니다." }, en ? "💬 General answer · not from school documents" : "💬 일반 답변 · 학교 자료 근거 없음"));
-    card.append(el("div", { class: `answer${data.found || general ? "" : " notfound"}` }, data.answer));
+    card.append(answerBody(data.answer, `answer${data.found || general ? "" : " notfound"}`));
     for (const s of data.sources) {
       card.append(el("div", { class: "source", title: "원문 열기", role: "button", tabindex: "0", onclick: () => openSource(s), onkeydown: (e) => { if (e.key === "Enter") openSource(s); } },
         el("b", {}, en ? `📄 ${s.file} · p.${s.page}` : `📄 ${s.file} · ${s.page}쪽`), el("small", {}, s.excerpt)));
@@ -911,7 +927,40 @@
     card.append(el("div", { class: "meta meta-row" },
       el("span", {}, en ? `${(data.latency_ms / 1000).toFixed(2)}s · prompt ${data.prompt_version}` : `${(data.latency_ms / 1000).toFixed(2)}초 · 프롬프트 ${data.prompt_version}`),
       copyButton(data, en)));
+    // 이어서 물어보기: 누르면 그 질문을 바로 보낸다
+    if (data.followups && data.followups.length) {
+      card.append(el("div", { class: "followups" },
+        el("span", { class: "followups-label" }, en ? "Ask next" : "이어서 물어보기"),
+        ...data.followups.map((f) => el("button", { type: "button", class: "followup", onclick: () => askFollowup(f) }, f))));
+    }
     card.append(feedbackBar(data.log_id, en));
+  }
+
+  /** 답변 본문: "■ 소제목" 줄은 굵은 소제목, "• " 줄은 목록으로 보여 준다 (나머지는 그대로) */
+  function answerBody(text, cls) {
+    const box = el("div", { class: cls });
+    const lines = (text || "").split("\n");
+    if (!lines.some((l) => /^\s*(■|•)\s*/.test(l))) { box.textContent = text || ""; return box; }
+    box.classList.add("structured");
+    let list = null;
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line) { list = null; continue; }
+      if (line.startsWith("■")) { list = null; box.append(el("div", { class: "ans-h" }, line.replace(/^■\s*/, ""))); continue; }
+      if (line.startsWith("•")) {
+        if (!list) { list = el("ul", { class: "ans-list" }); box.append(list); }
+        list.append(el("li", {}, line.replace(/^•\s*/, "")));
+        continue;
+      }
+      list = null; box.append(el("p", { class: "ans-p" }, line));
+    }
+    return box;
+  }
+
+  function askFollowup(text) {
+    if (q.disabled) return;
+    q.value = text;
+    $("#ask-form").requestSubmit();
   }
 
   /** 답변 복사 버튼: 답변 본문 + 근거(파일·쪽)를 클립보드에 넣는다 */

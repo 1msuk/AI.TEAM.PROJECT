@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -78,6 +78,8 @@ class Generated:
     found: bool
     cited: list[int]   # 답변이 인용한 근거 번호 (1부터)
     mode: str = GROUNDED  # grounded(자료 근거) / general(일반 대화) / not_found
+    understood: str = ""            # 프롬프트 v3: AI가 정리한 질문 ("[질문] …" 줄). 화면에 "이렇게 이해했어요"로 보여 준다
+    followups: tuple[str, ...] = ()  # 프롬프트 v3: 이어서 물을 만한 질문 ("[추천] a | b | c" 줄)
 
 
 class Generator(Protocol):
@@ -145,7 +147,7 @@ class AnthropicGenerator:
         self._client = client or httpx.Client(timeout=timeout_s)
 
     def generate(self, question: str, hits: list[SearchHit]) -> Generated:
-        text = self._complete(self.system_prompt, f"[참고 자료]\n{format_context(hits)}\n\n[질문]\n{question}", 400)
+        text = self._complete(self.system_prompt, f"[참고 자료]\n{format_context(hits)}\n\n[질문]\n{question}", 700)
         return parse_model_answer(text, len(hits))
 
     def translate_query(self, question: str) -> str:
@@ -278,8 +280,31 @@ def _strip_citations(text: str) -> str:
 _LEADING_MARKUP = re.compile(r"^[\s*_`'\"“”‘’>#-]+")
 
 
+# 프롬프트 v3가 답 맨 끝에 붙이는 두 줄: "[질문] 정리한 질문", "[추천] a | b | c"
+_TAIL_RE = re.compile(r"(?m)^[\s*_`#>-]*\[(질문|추천)\][*_`]*[ \t]*:?[ \t]*(.*)$")
+
+
+def split_tail(text: str) -> tuple[str, str, tuple[str, ...]]:
+    """답변에서 [질문]·[추천] 줄을 떼어 낸다 → (본문, 정리한 질문, 추천 질문들). 없으면 빈 값."""
+    understood, followups = "", ()
+    for m in _TAIL_RE.finditer(text or ""):
+        value = _CITE_RE.sub("", m.group(2)).strip().strip("\"'“”")
+        if m.group(1) == "질문":
+            understood = value[:120]
+        else:
+            items = [x.strip().strip("\"'“”•-").strip() for x in re.split(r"\s*[|｜]\s*", value)]
+            followups = tuple(x[:40] for x in items if 2 <= len(x) <= 60)[:3]
+    body = _TAIL_RE.sub("", text or "").strip()
+    return body, understood, followups
+
+
 def parse_model_answer(text: str, n_hits: int) -> Generated:
-    text = (text or "").strip()
+    text, understood, followups = split_tail((text or "").strip())
+    out = _parse_body(text, n_hits)
+    return replace(out, understood=understood, followups=followups)
+
+
+def _parse_body(text: str, n_hits: int) -> Generated:
     # 모델이 **[일반]** 처럼 꾸며서 보내도 알아보도록 앞쪽 마크다운 기호를 무시한다.
     head = _LEADING_MARKUP.sub("", text)
     # 모델이 [일반]을 맨 앞이 아니라 끝이나 중간에 붙이는 경우도 있다 ("...물어보세요. [일반]").
