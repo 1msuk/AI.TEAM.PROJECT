@@ -160,7 +160,7 @@ class QAService:
 
         # 2) "내 자료 요약해줘", "내가 올린 PDF에서…"처럼 내 자료를 가리키면 범위를 '내 자료'로 바꾼다.
         my_docs = [d for d in self.store.list_documents(owner_id) if d.scope == "user" and d.owner_id == owner_id]
-        if mentions_my_documents(question):
+        if mentions_my_documents(question) or (my_docs and asks_about_upload(question)):
             scope = "mine"
         if scope == "mine" and not my_docs:
             return self._fixed_reply(owner_id, scope, question, school,
@@ -390,6 +390,29 @@ _SUMMARY_RE = re.compile(r"요약|정리해|핵심|간추|줄여|무슨\s*내용
 def mentions_my_documents(question: str) -> bool:
     """'내 자료', '내가 올린 PDF', '업로드한 파일'처럼 사용자가 올린 자료를 가리키는지."""
     return bool(_MY_DOCS_RE.search(question or ""))
+
+
+# "올린거", "이 파일", "방금 업로드한 거"처럼 대상을 가리키는 말. "등록금 올린 거 사실이야?" 같은 질문과
+# 섞이지 않도록, 요약·내용 요청과 함께 나올 때만 내 자료로 본다 (asks_about_upload).
+_POINT_AT_UPLOAD_RE = re.compile(
+    r"(올린|업로드\s*한|첨부한|넣은)\s*(거|것|게|걸)"
+    r"|(이|그|방금|아까)\s*(파일|pdf|문서|자료)"
+    r"|(방금|아까)\s*(올린|업로드|첨부)",
+    re.IGNORECASE,
+)
+# 대상 없이 요약만 부탁하는 말 ("요약해줘", "이거 요약 좀", "정리해 주세요")
+_BARE_SUMMARY_RE = re.compile(
+    r"\s*(이거|그거|이것|그것|저거)?\s*(좀\s*)?(요약|정리|핵심|간추려|줄여)\S*"
+    r"\s*(좀|만)?\s*(해\s*줘|해\s*주세요|해\s*봐|부탁해|부탁)?\s*(좀)?\s*[?.!~]*\s*",
+)
+
+
+def asks_about_upload(question: str) -> bool:
+    """올린 자료가 있을 때만 쓴다. '올린거 요약해줘', '이 파일 무슨 내용이야', 대상 없는 '요약해줘'."""
+    q = question or ""
+    if not asks_for_summary(q):
+        return False
+    return bool(_POINT_AT_UPLOAD_RE.search(q) or _BARE_SUMMARY_RE.fullmatch(q))
 
 
 def asks_for_summary(question: str) -> bool:
