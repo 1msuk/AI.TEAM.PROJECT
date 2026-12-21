@@ -6,6 +6,7 @@ store.py(SQLite)와 같은 메서드를 같은 입출력으로 제공한다. 그
 - 접속: DATABASE_URL (Supabase 대시보드 > Connect > Session pooler 연결 문자열)
 - 테이블: database/supabase_schema.sql 을 SQL Editor에서 먼저 실행해 둔다.
 - 사용자 구분은 이 코드가 owner_id 조건으로 한다 (브라우저는 DB에 직접 접속하지 않음).
+- 공통 값·결과 모양·메서드 목록은 db_common.py에 있다 (DB 코드 지도도 거기).
 """
 
 from __future__ import annotations
@@ -17,9 +18,9 @@ from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
+from .db_common import SCHOOL_OWNER, DocumentRow, log_dict, p95_position, stats_dict
 from .pdf_loader import Chunk
 from .retriever import IndexedChunk
-from .store import SCHOOL_OWNER, DocumentRow, _log_dict
 
 REQUIRED_TABLES = ("documents", "chunks", "chat_logs", "feedback")
 log = logging.getLogger("app.pg_store")
@@ -31,10 +32,6 @@ class SchemaMissingError(RuntimeError):
 
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat(timespec="seconds")
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 class PgStore:
@@ -51,6 +48,20 @@ class PgStore:
 
     def close(self) -> None:
         self._pool.close()
+
+    # ---------- 작은 도우미 (SQL 한 줄 실행, 연결은 풀에서 빌렸다가 바로 돌려줌) ----------
+    def _one(self, sql: str, params=()):
+        with self._pool.connection() as conn:
+            return conn.execute(sql, params).fetchone()
+
+    def _all(self, sql: str, params=()) -> list:
+        with self._pool.connection() as conn:
+            return conn.execute(sql, params).fetchall()
+
+    def _write(self, sql: str, params=()) -> int:
+        """쓰기 한 번 (트랜잭션). 바뀐 줄 수를 돌려준다."""
+        with self._pool.connection() as conn, conn.transaction():
+            return conn.execute(sql, params).rowcount
 
     def _check_schema(self) -> None:
         with self._pool.connection() as conn:
@@ -102,10 +113,8 @@ class PgStore:
     _DOC_COLS = "id::text, owner_id, scope, filename, pages, created_at"
 
     def find_document_by_hash(self, owner_id: str, sha256: str) -> DocumentRow | None:
-        with self._pool.connection() as conn:
-            row = conn.execute(
-                f"SELECT {self._DOC_COLS} FROM documents WHERE owner_id = %s AND sha256 = %s", (owner_id, sha256)
-            ).fetchone()
+        row = self._one(f"SELECT {self._DOC_COLS} FROM documents WHERE owner_id = %s AND sha256 = %s",
+                        (owner_id, sha256))
         return self._doc(row) if row else None
 
     def add_document(self, owner_id: str, scope: str, filename: str, pages: int,
@@ -125,57 +134,35 @@ class PgStore:
 
     def get_document(self, doc_id: str) -> DocumentRow | None:
         # 잘못된 형식의 ID도 "없음"으로 처리한다 (uuid 변환 오류를 내지 않음).
-        with self._pool.connection() as conn:
-            row = conn.execute(
-                f"SELECT {self._DOC_COLS} FROM documents WHERE id::text = %s", (doc_id,)
-            ).fetchone()
+        row = self._one(f"SELECT {self._DOC_COLS} FROM documents WHERE id::text = %s", (doc_id,))
         return self._doc(row) if row else None
 
     def list_documents(self, owner_id: str) -> list[DocumentRow]:
-        with self._pool.connection() as conn:
-            rows = conn.execute(
-                f"SELECT {self._DOC_COLS} FROM documents WHERE owner_id IN (%s, %s)"
-                " ORDER BY scope, created_at DESC", (SCHOOL_OWNER, owner_id),
-            ).fetchall()
+        rows = self._all(f"SELECT {self._DOC_COLS} FROM documents WHERE owner_id IN (%s, %s)"
+                         " ORDER BY scope, created_at DESC", (SCHOOL_OWNER, owner_id))
         return [self._doc(r) for r in rows]
 
     def count_user_documents(self, owner_id: str) -> int:
-        with self._pool.connection() as conn:
-            return conn.execute(
-                "SELECT COUNT(*) FROM documents WHERE owner_id = %s AND scope = 'user'", (owner_id,)
-            ).fetchone()[0]
+        return self._one("SELECT COUNT(*) FROM documents WHERE owner_id = %s AND scope = 'user'", (owner_id,))[0]
 
     def school_documents(self) -> list[tuple[str, str, str]]:
         """학교 기본 자료의 (id, 파일명, sha256) 목록. 폴더와 맞출 때 쓴다."""
-        with self._pool.connection() as conn:
-            rows = conn.execute(
-                "SELECT id::text, filename, sha256 FROM documents WHERE owner_id = %s AND scope = 'school'",
-                (SCHOOL_OWNER,),
-            ).fetchall()
+        rows = self._all("SELECT id::text, filename, sha256 FROM documents WHERE owner_id = %s AND scope = 'school'",
+                         (SCHOOL_OWNER,))
         return [(r[0], r[1], r[2]) for r in rows]
 
     def delete_school_document(self, doc_id: str) -> bool:
         """학교 기본 자료 한 건을 지운다. 조각은 on delete cascade로 같이 지워진다."""
-        with self._pool.connection() as conn, conn.transaction():
-            cur = conn.execute(
-                "DELETE FROM documents WHERE id::text = %s AND owner_id = %s AND scope = 'school'",
-                (doc_id, SCHOOL_OWNER),
-            )
-            return cur.rowcount > 0
+        return self._write("DELETE FROM documents WHERE id::text = %s AND owner_id = %s AND scope = 'school'",
+                           (doc_id, SCHOOL_OWNER)) > 0
 
     def delete_document(self, doc_id: str, owner_id: str) -> bool:
-        with self._pool.connection() as conn, conn.transaction():
-            cur = conn.execute(
-                "DELETE FROM documents WHERE id::text = %s AND owner_id = %s AND scope = 'user'", (doc_id, owner_id)
-            )
-            return cur.rowcount > 0
+        return self._write("DELETE FROM documents WHERE id::text = %s AND owner_id = %s AND scope = 'user'",
+                           (doc_id, owner_id)) > 0
 
     def all_chunks(self) -> list[IndexedChunk]:
-        with self._pool.connection() as conn:
-            rows = conn.execute(
-                "SELECT c.id, c.document_id::text, d.filename, c.page, c.content"
-                " FROM chunks c JOIN documents d ON d.id = c.document_id ORDER BY c.id"
-            ).fetchall()
+        rows = self._all("SELECT c.id, c.document_id::text, d.filename, c.page, c.content"
+                         " FROM chunks c JOIN documents d ON d.id = c.document_id ORDER BY c.id")
         return [IndexedChunk(r[0], r[1], r[2], r[3], r[4]) for r in rows]
 
     # ---------- 로그·피드백 ----------
@@ -198,51 +185,43 @@ class PgStore:
     def recent_questions(self, days: int = 30, limit: int = 5000) -> list[tuple[str, str, str | None]]:
         """많이 묻는 질문 집계용 (store.py와 같은 형식)."""
         school_col = "school" if self._has_school else "NULL"
-        with self._pool.connection() as conn:
-            rows = conn.execute(
-                f"SELECT owner_id, user_input, {school_col} FROM chat_logs"
-                " WHERE answer_mode = 'grounded' AND scope <> 'mine' AND created_at >= now() - make_interval(days => %s)"
-                " ORDER BY id DESC LIMIT %s", (days, limit)
-            ).fetchall()
+        rows = self._all(f"SELECT owner_id, user_input, {school_col} FROM chat_logs"
+                         " WHERE answer_mode = 'grounded' AND scope <> 'mine'"
+                         " AND created_at >= now() - make_interval(days => %s)"
+                         " ORDER BY id DESC LIMIT %s", (days, limit))
         return [(r[0], r[1], r[2]) for r in rows]
 
     def log_owner(self, log_id: int) -> str | None:
-        with self._pool.connection() as conn:
-            row = conn.execute("SELECT owner_id FROM chat_logs WHERE id = %s", (log_id,)).fetchone()
+        row = self._one("SELECT owner_id FROM chat_logs WHERE id = %s", (log_id,))
         return row[0] if row else None
 
     # ---------- 관리자 ----------
     def get_setting(self, key: str) -> str | None:
         if not self._has_settings:
             return None
-        with self._pool.connection() as conn:
-            row = conn.execute("SELECT value FROM app_settings WHERE key = %s", (key,)).fetchone()
+        row = self._one("SELECT value FROM app_settings WHERE key = %s", (key,))
         return row[0] if row else None
 
     def set_setting(self, key: str, value: str, updated_by: str | None = None) -> None:
         if not self._has_settings:
             raise RuntimeError("app_settings 테이블이 없어 저장할 수 없습니다 (database/supabase_schema.sql 실행 필요).")
-        with self._pool.connection() as conn:
-            conn.execute(
-                "INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (%s, %s, now(), %s)"
-                " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(),"
-                " updated_by = EXCLUDED.updated_by", (key, value, updated_by))
+        self._write(
+            "INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (%s, %s, now(), %s)"
+            " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(),"
+            " updated_by = EXCLUDED.updated_by", (key, value, updated_by))
 
     def delete_log(self, log_id: int) -> bool:
         """질문 기록 하나와 그 피드백을 지운다 (feedback은 on delete cascade)."""
-        with self._pool.connection() as conn:
-            cur = conn.execute("DELETE FROM chat_logs WHERE id = %s", (log_id,))
-            return cur.rowcount > 0
+        return self._write("DELETE FROM chat_logs WHERE id = %s", (log_id,)) > 0
 
     def upsert_feedback(self, log_id: int, owner_id: str, rating: int, comment: str | None) -> None:
         """같은 답변에 다시 누르면 마지막 선택으로 바꾼다 (중복 클릭 정책)."""
-        with self._pool.connection() as conn, conn.transaction():
-            conn.execute(
-                "INSERT INTO feedback (log_id, owner_id, rating, comment) VALUES (%s, %s, %s, %s)"
-                " ON CONFLICT (log_id, owner_id) DO UPDATE SET rating = excluded.rating,"
-                " comment = excluded.comment, created_at = now()",
-                (log_id, owner_id, rating, comment),
-            )
+        self._write(
+            "INSERT INTO feedback (log_id, owner_id, rating, comment) VALUES (%s, %s, %s, %s)"
+            " ON CONFLICT (log_id, owner_id) DO UPDATE SET rating = excluded.rating,"
+            " comment = excluded.comment, created_at = now()",
+            (log_id, owner_id, rating, comment),
+        )
 
     def count_questions_since(self, since, owner_id: str | None = None) -> int:
         """하루 질문 제한용 (store.py와 같은 의미)."""
@@ -252,24 +231,21 @@ class PgStore:
         if owner_id is not None:
             sql += " AND owner_id = %s"
             params.append(owner_id)
-        with self._pool.connection() as conn:
-            return int(conn.execute(sql, params).fetchone()[0])
+        return int(self._one(sql, params)[0])
 
     def recent_logs(self, limit: int = 30) -> list[dict]:
         """대시보드 '최근 질문과 답변' 목록 (store.py와 같은 형식). 사용자 ID는 내보내지 않는다."""
         school_col = "l.school" if self._has_school else "NULL"
-        with self._pool.connection() as conn:
-            rows = conn.execute(
-                f"SELECT l.id, l.created_at, {school_col}, l.user_input, l.ai_output, l.answer_mode, l.found,"
-                " l.latency_ms, l.sources_json, l.scope,"
-                " COUNT(f.id) FILTER (WHERE f.rating = 1), COUNT(f.id) FILTER (WHERE f.rating = -1),"
-                " COALESCE(array_agg(f.comment) FILTER (WHERE f.comment IS NOT NULL AND f.comment <> ''), '{}')"
-                " FROM chat_logs l LEFT JOIN feedback f ON f.log_id = l.id"
-                " GROUP BY l.id ORDER BY l.id DESC LIMIT %s", (limit,)
-            ).fetchall()
-        return [_log_dict(r[0], r[1].isoformat(timespec="seconds") if hasattr(r[1], "isoformat") else r[1],
-                          r[2], r[3], r[4], r[5], bool(r[6]), r[7], r[8] or [], r[10], r[11], list(r[12] or []),
-                          scope=r[9])
+        rows = self._all(
+            f"SELECT l.id, l.created_at, {school_col}, l.user_input, l.ai_output, l.answer_mode, l.found,"
+            " l.latency_ms, l.sources_json, l.scope,"
+            " COUNT(f.id) FILTER (WHERE f.rating = 1), COUNT(f.id) FILTER (WHERE f.rating = -1),"
+            " COALESCE(array_agg(f.comment) FILTER (WHERE f.comment IS NOT NULL AND f.comment <> ''), '{}')"
+            " FROM chat_logs l LEFT JOIN feedback f ON f.log_id = l.id"
+            " GROUP BY l.id ORDER BY l.id DESC LIMIT %s", (limit,))
+        return [log_dict(r[0], r[1].isoformat(timespec="seconds") if hasattr(r[1], "isoformat") else r[1],
+                         r[2], r[3], r[4], r[5], bool(r[6]), r[7], r[8] or [], r[10], r[11], list(r[12] or []),
+                         scope=r[9])
                 for r in rows]
 
     def stats(self, days: int = 7) -> dict:
@@ -284,7 +260,7 @@ class PgStore:
             # p95: store.py와 같은 규칙 (정렬 후 min(n-1, floor(n*0.95))번째 값)
             p95_row = conn.execute(
                 "SELECT latency_ms FROM chat_logs ORDER BY latency_ms OFFSET %s LIMIT 1",
-                (min(total - 1, int(total * 0.95)) if total else 0,),
+                (p95_position(total),),
             ).fetchone()
             p95 = p95_row[0] if p95_row else 0
             fb_total, fb_up = conn.execute(
@@ -298,25 +274,9 @@ class PgStore:
                 "SELECT prompt_version, COUNT(*), AVG(found::int), AVG(latency_ms) FROM chat_logs"
                 " GROUP BY prompt_version ORDER BY prompt_version"
             ).fetchall()
-        return {
-            "questions": total,
-            "found_rate": round(found / total, 3) if total else None,
-            # 일반 대화 답변은 '찾지 못함'으로 세지 않는다
-            "not_found_rate": round(1 - (found + general) / total, 3) if total else None,
-            "general_rate": round(general / total, 3) if total else None,
-            "error_rate": round(errors / total, 3) if total else None,
-            "avg_latency_ms": round(float(avg_ms)),
-            "p95_latency_ms": p95,
-            "feedback_count": fb_total,
-            "helpful_rate": round(fb_up / fb_total, 3) if fb_total else None,
-            "daily": [{"date": r[0], "questions": r[1]} for r in daily_rows],
-            "by_prompt_version": [
-                {"prompt_version": r[0], "questions": r[1], "found_rate": round(float(r[2]), 3),
-                 "avg_latency_ms": round(float(r[3]))}
-                for r in version_rows
-            ],
-            "updated_at": _now(),
-        }
+        return stats_dict(total=total, found=found, general=general, errors=errors, avg_ms=avg_ms, p95=p95,
+                          fb_total=fb_total, fb_up=fb_up, daily=[(r[0], r[1]) for r in daily_rows],
+                          by_version=[tuple(r) for r in version_rows])
 
     @staticmethod
     def _doc(row: tuple) -> DocumentRow:

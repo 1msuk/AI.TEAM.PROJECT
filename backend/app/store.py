@@ -1,8 +1,9 @@
-"""SQLite 저장소 (로컬 개발·평가용).
+"""SQLite 저장소 (로컬 개발·테스트용).
 
-테이블 구조는 database/supabase_schema.sql과 같은 이름·열을 쓴다.
-배포용 PostgreSQL(Supabase) 저장소는 pg_store.py에 같은 메서드로 있다.
-어느 쪽을 쓸지는 open_store()가 DB_BACKEND 설정을 보고 고른다.
+- 테이블 구조는 database/supabase_schema.sql과 같은 이름·열을 쓴다.
+- 배포용 PostgreSQL(Supabase) 저장소는 pg_store.py에 같은 메서드로 있다.
+- 공통 값·결과 모양·메서드 목록은 db_common.py에 있다 (DB 코드 지도도 거기).
+- 어느 쪽을 쓸지는 맨 아래 open_store()가 DB_BACKEND 설정을 보고 고른다.
 """
 
 from __future__ import annotations
@@ -11,14 +12,18 @@ import json
 import sqlite3
 import threading
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from .db_common import SCHOOL_OWNER, DocumentRow, log_dict, now_iso, p95_position, stats_dict
 from .pdf_loader import Chunk
 from .retriever import IndexedChunk
 
-SCHOOL_OWNER = "school"  # 학교 기본 자료의 소유자 값
+__all__ = ["SCHOOL_OWNER", "DocumentRow", "Store", "open_store"]
+
+# 예전 이름 (다른 파일이 아직 이 이름으로 가져올 수 있어 남겨 둔다)
+_now = now_iso
+_log_dict = log_dict
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -84,35 +89,6 @@ CREATE INDEX IF NOT EXISTS idx_feedback_log_id ON feedback (log_id);
 """
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-def _log_dict(log_id, created_at, school, question, answer, mode, found, latency_ms, sources, up, down, comments,
-              scope=None) -> dict:
-    """recent_logs 한 줄 (SQLite·PostgreSQL 공통 형식).
-
-    scope와 근거 document_id는 서비스가 '개인 자료 답변'을 가리는 데만 쓰고, 화면에 보내기 전에 지운다.
-    """
-    return {
-        "id": log_id, "created_at": created_at, "school": school, "question": question, "answer": answer or "",
-        "mode": mode or ("grounded" if found else "not_found"), "latency_ms": latency_ms, "scope": scope,
-        "sources": [{"file": x.get("file"), "page": x.get("page"), "document_id": x.get("document_id")}
-                    for x in (sources or [])],
-        "feedback": {"up": int(up), "down": int(down), "comments": comments},
-    }
-
-
-@dataclass(frozen=True)
-class DocumentRow:
-    id: str
-    owner_id: str
-    scope: str
-    filename: str
-    pages: int
-    created_at: str
-
-
 class Store:
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -137,11 +113,21 @@ class Store:
     def close(self) -> None:
         self._conn.close()
 
+    # ---------- 작은 도우미 (SQL 한 줄 실행) ----------
+    def _one(self, sql: str, params=()):
+        return self._conn.execute(sql, params).fetchone()
+
+    def _all(self, sql: str, params=()) -> list:
+        return self._conn.execute(sql, params).fetchall()
+
+    def _write(self, sql: str, params=()) -> sqlite3.Cursor:
+        """쓰기 한 번 (잠금 + 커밋)."""
+        with self._lock, self._conn:
+            return self._conn.execute(sql, params)
+
     # ---------- 문서 ----------
     def find_document_by_hash(self, owner_id: str, sha256: str) -> DocumentRow | None:
-        row = self._conn.execute(
-            "SELECT * FROM documents WHERE owner_id = ? AND sha256 = ?", (owner_id, sha256)
-        ).fetchone()
+        row = self._one("SELECT * FROM documents WHERE owner_id = ? AND sha256 = ?", (owner_id, sha256))
         return self._doc(row) if row else None
 
     def add_document(self, owner_id: str, scope: str, filename: str, pages: int,
@@ -151,7 +137,7 @@ class Store:
             self._conn.execute(
                 "INSERT INTO documents (id, owner_id, scope, filename, pages, sha256, created_at)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (doc_id, owner_id, scope, filename, pages, sha256, _now()),
+                (doc_id, owner_id, scope, filename, pages, sha256, now_iso()),
             )
             self._conn.executemany(
                 "INSERT INTO chunks (document_id, page, chunk_index, content) VALUES (?, ?, ?, ?)",
@@ -162,26 +148,21 @@ class Store:
         return doc
 
     def get_document(self, doc_id: str) -> DocumentRow | None:
-        row = self._conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        row = self._one("SELECT * FROM documents WHERE id = ?", (doc_id,))
         return self._doc(row) if row else None
 
     def list_documents(self, owner_id: str) -> list[DocumentRow]:
-        rows = self._conn.execute(
-            "SELECT * FROM documents WHERE owner_id IN (?, ?) ORDER BY scope, created_at DESC",
-            (SCHOOL_OWNER, owner_id),
-        ).fetchall()
+        rows = self._all("SELECT * FROM documents WHERE owner_id IN (?, ?) ORDER BY scope, created_at DESC",
+                         (SCHOOL_OWNER, owner_id))
         return [self._doc(r) for r in rows]
 
     def count_user_documents(self, owner_id: str) -> int:
-        return self._conn.execute(
-            "SELECT COUNT(*) FROM documents WHERE owner_id = ? AND scope = 'user'", (owner_id,)
-        ).fetchone()[0]
+        return self._one("SELECT COUNT(*) FROM documents WHERE owner_id = ? AND scope = 'user'", (owner_id,))[0]
 
     def school_documents(self) -> list[tuple[str, str, str]]:
         """학교 기본 자료의 (id, 파일명, sha256) 목록. 폴더와 맞출 때 쓴다."""
-        rows = self._conn.execute(
-            "SELECT id, filename, sha256 FROM documents WHERE owner_id = ? AND scope = 'school'", (SCHOOL_OWNER,)
-        ).fetchall()
+        rows = self._all("SELECT id, filename, sha256 FROM documents WHERE owner_id = ? AND scope = 'school'",
+                         (SCHOOL_OWNER,))
         return [(r[0], r[1], r[2]) for r in rows]
 
     def delete_school_document(self, doc_id: str) -> bool:
@@ -194,17 +175,12 @@ class Store:
         return cur.rowcount > 0
 
     def delete_document(self, doc_id: str, owner_id: str) -> bool:
-        with self._lock, self._conn:
-            cur = self._conn.execute(
-                "DELETE FROM documents WHERE id = ? AND owner_id = ? AND scope = 'user'", (doc_id, owner_id)
-            )
+        cur = self._write("DELETE FROM documents WHERE id = ? AND owner_id = ? AND scope = 'user'", (doc_id, owner_id))
         return cur.rowcount > 0
 
     def all_chunks(self) -> list[IndexedChunk]:
-        rows = self._conn.execute(
-            "SELECT c.id, c.document_id, d.filename, c.page, c.content"
-            " FROM chunks c JOIN documents d ON d.id = c.document_id ORDER BY c.id"
-        ).fetchall()
+        rows = self._all("SELECT c.id, c.document_id, d.filename, c.page, c.content"
+                         " FROM chunks c JOIN documents d ON d.id = c.document_id ORDER BY c.id")
         return [IndexedChunk(r[0], r[1], r[2], r[3], r[4]) for r in rows]
 
     # ---------- 로그·피드백 ----------
@@ -212,24 +188,22 @@ class Store:
                 sources: list[dict], latency_ms: int, prompt_version: str, generator: str,
                 verified: bool | None, error: str | None, answer_mode: str | None = None,
                 school: str | None = None) -> int:
-        with self._lock, self._conn:
-            cur = self._conn.execute(
-                "INSERT INTO chat_logs (created_at, owner_id, scope, user_input, ai_output, found, sources_json,"
-                " latency_ms, prompt_version, generator, verified, error, answer_mode, school)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (_now(), owner_id, scope, user_input, ai_output, int(found),
-                 json.dumps(sources, ensure_ascii=False), latency_ms, prompt_version, generator,
-                 None if verified is None else int(verified), error, answer_mode, school),
-            )
+        cur = self._write(
+            "INSERT INTO chat_logs (created_at, owner_id, scope, user_input, ai_output, found, sources_json,"
+            " latency_ms, prompt_version, generator, verified, error, answer_mode, school)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (now_iso(), owner_id, scope, user_input, ai_output, int(found),
+             json.dumps(sources, ensure_ascii=False), latency_ms, prompt_version, generator,
+             None if verified is None else int(verified), error, answer_mode, school),
+        )
         return int(cur.lastrowid)
 
     def recent_questions(self, days: int = 30, limit: int = 5000) -> list[tuple[str, str, str | None]]:
         """많이 묻는 질문 집계용: 최근 자료 근거 답변의 (사용자, 질문, 학교). 집계는 service.popular_questions가 한다."""
         since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
-        rows = self._conn.execute(
-            "SELECT owner_id, user_input, school FROM chat_logs"
-            " WHERE answer_mode = 'grounded' AND scope <> 'mine' AND created_at >= ? ORDER BY id DESC LIMIT ?", (since, limit)
-        ).fetchall()
+        rows = self._all("SELECT owner_id, user_input, school FROM chat_logs"
+                         " WHERE answer_mode = 'grounded' AND scope <> 'mine' AND created_at >= ?"
+                         " ORDER BY id DESC LIMIT ?", (since, limit))
         return [(r[0], r[1], r[2]) for r in rows]
 
     def count_questions_since(self, since: datetime, owner_id: str | None = None) -> int:
@@ -240,100 +214,70 @@ class Store:
         if owner_id is not None:
             sql += " AND owner_id = ?"
             params.append(owner_id)
-        return int(self._conn.execute(sql, params).fetchone()[0])
+        return int(self._one(sql, params)[0])
 
     def log_owner(self, log_id: int) -> str | None:
-        row = self._conn.execute("SELECT owner_id FROM chat_logs WHERE id = ?", (log_id,)).fetchone()
+        row = self._one("SELECT owner_id FROM chat_logs WHERE id = ?", (log_id,))
         return row[0] if row else None
 
     # ---------- 관리자 ----------
     def get_setting(self, key: str) -> str | None:
-        row = self._conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+        row = self._one("SELECT value FROM app_settings WHERE key = ?", (key,))
         return row[0] if row else None
 
     def set_setting(self, key: str, value: str, updated_by: str | None = None) -> None:
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)"
-                " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,"
-                " updated_by = excluded.updated_by", (key, value, _now(), updated_by))
-            self._conn.commit()
+        self._write(
+            "INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,"
+            " updated_by = excluded.updated_by", (key, value, now_iso(), updated_by))
 
     def delete_log(self, log_id: int) -> bool:
         """질문 기록 하나와 그 피드백을 지운다 (관리자: 부적절한 질문 정리)."""
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute("DELETE FROM feedback WHERE log_id = ?", (log_id,))
             cur = self._conn.execute("DELETE FROM chat_logs WHERE id = ?", (log_id,))
-            self._conn.commit()
-            return cur.rowcount > 0
+        return cur.rowcount > 0
 
     def upsert_feedback(self, log_id: int, owner_id: str, rating: int, comment: str | None) -> None:
         """같은 답변에 다시 누르면 마지막 선택으로 바꾼다 (중복 클릭 정책)."""
-        with self._lock, self._conn:
-            self._conn.execute(
-                "INSERT INTO feedback (log_id, owner_id, rating, comment, created_at) VALUES (?,?,?,?,?)"
-                " ON CONFLICT(log_id, owner_id) DO UPDATE SET rating = excluded.rating,"
-                " comment = excluded.comment, created_at = excluded.created_at",
-                (log_id, owner_id, rating, comment, _now()),
-            )
+        self._write(
+            "INSERT INTO feedback (log_id, owner_id, rating, comment, created_at) VALUES (?,?,?,?,?)"
+            " ON CONFLICT(log_id, owner_id) DO UPDATE SET rating = excluded.rating,"
+            " comment = excluded.comment, created_at = excluded.created_at",
+            (log_id, owner_id, rating, comment, now_iso()),
+        )
 
     def recent_logs(self, limit: int = 30) -> list[dict]:
         """대시보드 '최근 질문과 답변' 목록: 질문·답변·답변 유형·근거·피드백(좋아요/아쉬움 수, 의견). 사용자 ID는 내보내지 않는다."""
-        rows = self._conn.execute(
+        rows = self._all(
             "SELECT l.id, l.created_at, l.school, l.user_input, l.ai_output, l.answer_mode, l.found,"
             " l.latency_ms, l.sources_json, l.scope,"
             " COALESCE(SUM(CASE WHEN f.rating = 1 THEN 1 ELSE 0 END), 0),"
             " COALESCE(SUM(CASE WHEN f.rating = -1 THEN 1 ELSE 0 END), 0),"
             " GROUP_CONCAT(CASE WHEN f.comment IS NOT NULL AND f.comment <> '' THEN f.comment END, '\u001f')"
             " FROM chat_logs l LEFT JOIN feedback f ON f.log_id = l.id"
-            " GROUP BY l.id ORDER BY l.id DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [_log_dict(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), r[7], json.loads(r[8] or "[]"),
+            " GROUP BY l.id ORDER BY l.id DESC LIMIT ?", (limit,))
+        return [log_dict(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), r[7], json.loads(r[8] or "[]"),
                           r[10], r[11], [c for c in (r[12] or "").split("\u001f") if c], scope=r[9]) for r in rows]
 
     def stats(self, days: int = 7) -> dict:
-        """대시보드 지표. 질문 원문은 내보내지 않고 집계 값만 반환한다."""
-        c = self._conn
-        total, found, avg_ms = c.execute(
-            "SELECT COUNT(*), COALESCE(SUM(found), 0), COALESCE(AVG(latency_ms), 0) FROM chat_logs"
-        ).fetchone()
-        errors = c.execute("SELECT COUNT(*) FROM chat_logs WHERE error IS NOT NULL").fetchone()[0]
-        general = c.execute("SELECT COUNT(*) FROM chat_logs WHERE answer_mode IN ('general', 'crisis', 'moderated')").fetchone()[0]
-        latencies = [r[0] for r in c.execute("SELECT latency_ms FROM chat_logs ORDER BY latency_ms")]
-        p95 = latencies[min(len(latencies) - 1, int(len(latencies) * 0.95))] if latencies else 0
-        fb_total, fb_up = c.execute(
-            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), 0) FROM feedback"
-        ).fetchone()
+        """대시보드 지표. 질문 원문은 내보내지 않고 집계 값만 반환한다 (결과 모양: db_common.stats_dict)."""
+        total, found, avg_ms, errors, general = self._one(
+            "SELECT COUNT(*), COALESCE(SUM(found), 0), COALESCE(AVG(latency_ms), 0),"
+            " COUNT(*) FILTER (WHERE error IS NOT NULL),"
+            " COUNT(*) FILTER (WHERE answer_mode IN ('general', 'crisis', 'moderated'))"
+            " FROM chat_logs")
+        p95_row = self._one("SELECT latency_ms FROM chat_logs ORDER BY latency_ms LIMIT 1 OFFSET ?",
+                            (p95_position(total),))
+        fb_total, fb_up = self._one("SELECT COUNT(*), COUNT(*) FILTER (WHERE rating = 1) FROM feedback")
         since = (datetime.now(timezone.utc) - timedelta(days=days - 1)).date().isoformat()
-        daily = [
-            {"date": r[0], "questions": r[1]}
-            for r in c.execute(
-                "SELECT substr(created_at, 1, 10) AS d, COUNT(*) FROM chat_logs"
-                " WHERE substr(created_at, 1, 10) >= ? GROUP BY d ORDER BY d", (since,)
-            )
-        ]
-        by_version = [
-            {"prompt_version": r[0], "questions": r[1], "found_rate": round(r[2], 3), "avg_latency_ms": round(r[3])}
-            for r in c.execute(
-                "SELECT prompt_version, COUNT(*), AVG(found), AVG(latency_ms) FROM chat_logs"
-                " GROUP BY prompt_version ORDER BY prompt_version"
-            )
-        ]
-        return {
-            "questions": total,
-            "found_rate": round(found / total, 3) if total else None,
-            # 일반 대화 답변은 '찾지 못함'으로 세지 않는다
-            "not_found_rate": round(1 - (found + general) / total, 3) if total else None,
-            "general_rate": round(general / total, 3) if total else None,
-            "error_rate": round(errors / total, 3) if total else None,
-            "avg_latency_ms": round(avg_ms),
-            "p95_latency_ms": p95,
-            "feedback_count": fb_total,
-            "helpful_rate": round(fb_up / fb_total, 3) if fb_total else None,
-            "daily": daily,
-            "by_prompt_version": by_version,
-            "updated_at": _now(),
-        }
+        daily = self._all("SELECT substr(created_at, 1, 10) AS d, COUNT(*) FROM chat_logs"
+                          " WHERE substr(created_at, 1, 10) >= ? GROUP BY d ORDER BY d", (since,))
+        by_version = self._all("SELECT prompt_version, COUNT(*), AVG(found), AVG(latency_ms) FROM chat_logs"
+                               " GROUP BY prompt_version ORDER BY prompt_version")
+        return stats_dict(total=total, found=found, general=general, errors=errors, avg_ms=avg_ms,
+                          p95=p95_row[0] if p95_row else 0, fb_total=fb_total, fb_up=fb_up,
+                          daily=[tuple(r) for r in daily], by_version=[tuple(r) for r in by_version])
 
     @staticmethod
     def _doc(row: sqlite3.Row) -> DocumentRow:
