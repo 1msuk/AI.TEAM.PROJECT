@@ -16,11 +16,11 @@ from pathlib import Path
 from .config import Settings
 from .llm import ENGLISH_DIRECTIVE, GENERAL, GROUNDED, NOT_FOUND, GenerationError, Generator
 from .pdf_loader import PdfError, chunk_pages, extract_pages
-from .schools import contact_line, detect_school
+from .schools import SCHOOL_CONTACTS, contact_line, detect_school
 from .retriever import BM25Index, IndexedChunk, SearchHit
 from . import safety
 from .store import SCHOOL_OWNER, DocumentRow, Store
-from .text import is_english, numbers_in, split_sentences, tokenize
+from .text import expand_query, is_english, numbers_in, split_sentences, tokenize
 from .verifier import verify
 
 log = logging.getLogger("app.service")
@@ -195,6 +195,10 @@ class QAService:
         if mentioned:
             school = mentioned
 
+        # "더 최신 파일 있어?", "어떤 자료 있어?": AI가 둘러대지 않도록 실제 가진 파일 목록으로 답한다.
+        if scope != "mine" and asks_about_catalog(question):
+            return self._fixed_reply(owner_id, scope, question, school, self._catalog_answer(school), GENERAL, started)
+
         # 근거 인용 방식은 판단 능력이 없어 엄격한 기준, AI 생성기는 후보를 넉넉히 넘기고 판단을 맡긴다.
         is_llm = self.generator.name != "extractive"
 
@@ -227,6 +231,9 @@ class QAService:
                 history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in turns),
                 meaning=search_query)
             log.info("이어지는 질문 %r → 검색어 %r", question, search_query)
+
+        # 질문 표현을 학교 자료의 말로 보강한다 ("학점 어디서 봐" → 성적조회)
+        search_query = expand_query(search_query)
 
         top_k = self.settings.top_k_llm if is_llm else self.settings.top_k
         threshold = self.settings.min_coverage_llm if is_llm else self.settings.min_coverage
@@ -337,6 +344,26 @@ class QAService:
                 if key[0] not in {k[0] for k in self._ip_counts}:
                     self._ip_counts.clear()   # 날짜가 바뀌면 어제 기록은 버린다
                 self._ip_counts[key] = self._ip_counts.get(key, 0) + 1
+
+    def _catalog_answer(self, school: str | None) -> str:
+        docs = sorted((d for d in self.store.list_documents(SCHOOL_OWNER) if d.scope == "school"),
+                      key=lambda d: d.filename)
+        if school:
+            mine = [d for d in docs if school_of(d.filename) == school]
+            if not mine:
+                return f"{school} 자료는 아직 등록되어 있지 않아요."
+            lines = [f"• {document_title(d.filename)} ({d.pages}쪽)" for d in mine]
+            return (f"{school} 자료는 지금 {len(mine)}종이 있어요. 각 대학 공식 홈페이지에서 확인해 옮긴 자료예요.\n"
+                    + "\n".join(lines)
+                    + "\n여기 없는 학기·학년도 일정은 아직 등록되지 않은 거예요. 최신 공지는 학교 홈페이지 학사공지에서 "
+                      "확인해 주세요. " + contact_line(school, fallback=self.settings.not_found_contact))
+        known = set(SCHOOL_CONTACTS)
+        counts = Counter(school_of(d.filename) for d in docs if school_of(d.filename) in known)
+        if not counts:   # 학교 이름 없는 자료(가상 자료 등): 파일 목록을 그대로 보여 준다
+            return (f"지금 등록된 자료는 {len(docs)}종이에요.\n"
+                    + "\n".join(f"• {d.filename.rsplit('.', 1)[0].replace('_', ' ')} ({d.pages}쪽)" for d in docs))
+        return ("지금 등록된 학교 자료예요. 학교를 고르고 다시 물어보면 파일 목록을 보여 드려요.\n"
+                + "\n".join(f"• {name}: {n}종" for name, n in sorted(counts.items())))
 
     def _fixed_reply(self, owner_id: str, scope: str, question: str, school: str | None, answer: str, mode: str,
                      started: float) -> dict:
@@ -486,6 +513,30 @@ _FOLLOW_UP_RE = re.compile(
     r"(아니야|아니고|아닌가|말고|맞아|맞지|맞나)\s*[?？]?\s*$|"
     r"^\S{1,12}(은|는|도|이랑|하고)\s*(요)?\s*[?？]\s*$"
 )
+
+
+# 가진 자료를 묻는 질문 ("더 최신 파일 있어?", "어떤 자료 있어?", "자료는 언제 기준이야?"). 주제가 붙은 질문
+# ("휴학 관련 자료 있어?")은 검색으로 답해야 하므로 걸리지 않게 한다.
+_CATALOG_RE = re.compile(
+    r"(어떤|무슨|뭔|어느)\s*(자료|파일|문서)|(자료|파일|문서)\s*(목록|리스트)|"
+    r"(더\s*)?(최신|새로운|새|업데이트된?)\s*(자료|파일|문서)|"
+    r"(자료|파일|문서)\S*\s*(언제|몇\s*학기|몇\s*년도?)\s*(기준|거|까지)"
+)
+
+
+# "어떤 문서를 제출해야 해?"처럼 제출 서류를 묻는 말은 자료 목록 질문이 아니다.
+_PAPERWORK_RE = re.compile(r"제출|내야|필요|준비|첨부|챙겨|떼야|발급|서류")
+
+
+def asks_about_catalog(question: str) -> bool:
+    q = question or ""
+    return bool(_CATALOG_RE.search(q)) and not _PAPERWORK_RE.search(q)
+
+
+def document_title(filename: str) -> str:
+    """'계명대_학사업무_세부일정_2026-2.pdf' → '학사업무 세부일정 2026-2'."""
+    stem = filename.rsplit(".", 1)[0]
+    return stem.split("_", 1)[1].replace("_", " ") if "_" in stem else stem
 
 
 def is_follow_up(question: str) -> bool:
