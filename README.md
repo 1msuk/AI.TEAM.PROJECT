@@ -23,17 +23,18 @@ AI 프로덕트 과정(2026.12.15 ~ 2027.1.6, 15일) 팀 프로젝트 저장소�
 
 ## 목차
 1. [팀](#팀)
-2. [지금까지 한 것](#지금까지-한-것)
-3. [여기까지 오는 길 - 실패와 복구의 기록](#여기까지-오는-길---실패와-복구의-기록)
-4. [실행 방법](#실행-방법)
-5. [구조](#구조)
-6. [학교 자료](#학교-자료)
-7. [평가](#평가)
-8. [15일 계획](#15일-계획)
-9. [설계 결정](#설계-결정)
-10. [알려진 한계와 다음 단계](#알려진-한계와-다음-단계)
-11. [보안 원칙](#보안-원칙)
-12. [팀 조사 문서](#팀-조사-문서)
+2. [DB 구조](#db-구조)
+3. [지금까지 한 것](#지금까지-한-것)
+4. [여기까지 오는 길 - 실패와 복구의 기록](#여기까지-오는-길---실패와-복구의-기록)
+5. [실행 방법](#실행-방법)
+6. [구조](#구조)
+7. [학교 자료](#학교-자료)
+8. [평가](#평가)
+9. [15일 계획](#15일-계획)
+10. [설계 결정](#설계-결정)
+11. [알려진 한계와 다음 단계](#알려진-한계와-다음-단계)
+12. [보안 원칙](#보안-원칙)
+13. [팀 조사 문서](#팀-조사-문서)
 
 ---
 
@@ -44,6 +45,78 @@ AI 프로덕트 과정(2026.12.15 ~ 2027.1.6, 15일) 팀 프로젝트 저장소�
 | [장원석] | 팀장 · 기획 · 데이터 수집 |
 | [신재윤] | UI/UX (`frontend/index.html` 리디자인), 배포 |
 | [신정동] | AI 개발 (Supabase 연동, llm 연동, 프롬프트 v2) |
+
+## DB 구조
+
+테이블 5개. 운영은 **Supabase(PostgreSQL)**, 개발·테스트는 **SQLite**를 쓰며 두 저장소의 테이블·열 이름이 같습니다 (`DB_BACKEND=supabase` / `sqlite`로 전환).
+전체 정의: [`database/supabase_schema.sql`](database/supabase_schema.sql)
+
+```mermaid
+erDiagram
+    DOCUMENTS ||--o{ CHUNKS : "쪽별로 나눔"
+    CHAT_LOGS ||--o{ FEEDBACK : "평가받음"
+
+    DOCUMENTS {
+        uuid id PK
+        text owner_id "school 또는 사용자 익명 UUID"
+        text scope "school / user"
+        text filename
+        int pages
+        text sha256 "같은 파일 중복 적재 방지"
+        timestamptz created_at
+    }
+    CHUNKS {
+        bigint id PK
+        uuid document_id FK
+        int page "근거 쪽 번호"
+        int chunk_index
+        text content "검색 단위 본문"
+    }
+    CHAT_LOGS {
+        bigint id PK
+        text owner_id
+        text scope
+        text school "적용한 학교"
+        text user_input "질문 (2000자 이하)"
+        text ai_output
+        bool found
+        jsonb sources_json "근거 파일·쪽"
+        text answer_mode "grounded / general / not_found / error"
+        int latency_ms
+        text prompt_version
+        text generator
+        timestamptz created_at
+    }
+    FEEDBACK {
+        bigint id PK
+        bigint log_id FK
+        text owner_id
+        smallint rating "1 / -1"
+        text comment
+        timestamptz created_at
+    }
+    APP_SETTINGS {
+        text key PK "notice / limits"
+        text value "JSON"
+        text updated_by "관리자 아이디"
+        timestamptz updated_at
+    }
+```
+
+| 테이블 | 저장하는 것 | 쓰는 곳 |
+|---|---|---|
+| `documents` | 학교 자료와 사용자가 올린 PDF의 정보 | 자료 탭 목록, 학교·내 자료 범위 검색 |
+| `chunks` | 문서를 쪽 단위로 나눈 검색용 본문 (한 조각이 두 쪽에 걸치지 않음) | 검색, 근거 카드의 쪽 번호 |
+| `chat_logs` | 질문, 답변, 근거, 응답 시간, 프롬프트 버전 | 대시보드 지표, 많이 묻는 질문 순위, 평가·개선 실험 |
+| `feedback` | 답변별 👍/👎과 의견 (한 사람당 답변 하나에 1개, 다시 누르면 바뀜) | 만족도 지표, 개선할 답변 찾기 |
+| `app_settings` | 관리자가 바꾸는 값: 공지 배너(`notice`), 하루 질문 제한(`limits`) | 관리자 화면 |
+
+| 규칙 | 내용 |
+|---|---|
+| 삭제 연쇄 | 문서를 지우면 조각이, 질문 기록을 지우면 피드백이 함께 지워짐 (`on delete cascade`) |
+| 사용자 구분 | 로그인 대신 브라우저의 익명 UUID를 `owner_id`로 저장. 내 자료는 본인만 조회·삭제 |
+| 접근 권한 | 브라우저는 DB에 직접 접속하지 않고 서버만 `DATABASE_URL`로 접속. 모든 테이블에 RLS를 켜고 공개 정책은 만들지 않음 (공개 키로는 읽기·쓰기 불가) |
+| 개인정보 | 실명·학번을 받지 않음. 공개 대시보드에는 집계만, 질문 목록은 긴 숫자·이메일을 가려서 표시 |
 
 ## 지금까지 한 것
 
