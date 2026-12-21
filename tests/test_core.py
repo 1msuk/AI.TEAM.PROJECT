@@ -193,3 +193,13 @@ def test_synonyms_link_career_and_bus_terms():
     from app.text import tokenize
     assert "진로" in tokenize("공대 나오면 어디로 취업해?")
     assert "통학버스" in tokenize("셔틀 몇 시에 있어?")
+
+
+def test_synonyms_link_campus_life_terms():
+    """기숙사·교환학생·분납·계절수업 등 학생 표현이 학교 자료의 말로 이어진다 (2026-12-21 생활 자료 추가)."""
+    from app.text import tokenize
+    assert "기숙사" in tokenize("생활관 신청 언제야?")
+    assert "해외연수" in tokenize("교환학생 가려면?")
+    assert "분할납부" in tokenize("등록금 분납 돼?")
+    assert "계절학기" in tokenize("계절수업 수강료 얼마?")
+    assert "심리상담" in tokenize("상담센터 어떻게 가?")
