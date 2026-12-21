@@ -596,6 +596,8 @@ MIN_COVERAGE=0.35 python tools/evaluate.py --name exp-04-coverage
 | Gemini 평가는 가상 자료 기준 | 실제 6개 대학 자료에서 점수가 다를 수 있음 | 실제 자료용 평가 세트로 다시 측정 |
 
 ## 보안 원칙
+개인정보 관련 문서(처리방침, 동의서, 관리대장, 접근 권한, 보호 테스트 결과, 외부 AI 처리 현황, 산출물 현행화 체크리스트)는 [`docs/privacy/`](docs/privacy/README.md)에 있습니다.
+
 - API 키, Supabase service_role 키, DB 비밀번호는 코드와 저장소에 넣지 않습니다. `.env`와 Streamlit Secrets에만 둡니다.
 - AI 키는 브라우저 코드에 두지 않고 서버 환경변수에만 둡니다.
 - 화면에 그리는 모든 외부 글(문서, 질문, AI 답변)은 HTML 이스케이프를 거칩니다.
