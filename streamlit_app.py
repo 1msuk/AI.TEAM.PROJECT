@@ -308,6 +308,7 @@ def pick_school(service: QAService, user: str) -> str | None:
         )
     if st.session_state.get("school_prev") not in (None, choice):
         st.session_state.pop("result", None)  # 학교를 바꾸면 이전 학교 답변은 지운다
+        st.session_state["history"] = []      # 앞 대화 맥락도 버린다
     st.session_state["school_prev"] = choice
     return None if choice == ALL_SCHOOLS else choice
 
@@ -324,9 +325,15 @@ def run_ask(service: QAService, user: str, question: str, scope: str, school: st
     st.session_state.pop("result", None)
     try:
         with st.spinner("자료에서 근거를 찾는 중입니다..."):
-            result = service.ask(user, question, scope, school, limit=True, client_ip=_client_ip())
+            history = st.session_state.setdefault("history", [])
+            result = service.ask(user, question, scope, school, limit=True, client_ip=_client_ip(),
+                                 history=history[-3:])
             st.session_state["result"] = result
             st.session_state["asked"] = question.strip()
+            # 이어지는 질문("27년도거는?")을 이해하도록 최근 3개 대화를 기억한다. 상담·표현 안내는 빼고.
+            if result.get("mode") not in ("crisis", "moderated"):
+                history.append({"q": question.strip(), "a": (result.get("answer") or "")[:300]})
+                del history[:-3]
         if result.get("school") and result["school"] != school:
             st.session_state["school_switch"] = result["school"]
             st.rerun()  # 선택 상자에 바뀐 학교를 보여 주기 위해 다시 그린다

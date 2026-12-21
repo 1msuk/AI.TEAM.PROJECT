@@ -149,8 +149,12 @@ class QAService:
         return {d.id for d in docs}
 
     def ask(self, owner_id: str, question: str, scope: str = "all", school: str | None = None, *,
-            limit: bool = False, client_ip: str | None = None) -> dict:
-        """limit=True(화면에서 온 질문)이면 하루 질문 제한을 적용한다. 넘으면 RateLimitError."""
+            limit: bool = False, client_ip: str | None = None, history: list[dict] | None = None) -> dict:
+        """limit=True(화면에서 온 질문)이면 하루 질문 제한을 적용한다. 넘으면 RateLimitError.
+
+        history: 화면이 보내는 최근 대화 [{"q": 질문, "a": 답변}, ...] (오래된 것부터). 서버는 저장하지 않고,
+        "27년도거는?"처럼 앞 대화에 기대는 질문일 때만 검색어를 완전한 질문으로 바꾸는 데 쓴다.
+        """
         question = (question or "").strip()
         if not question:
             raise UserInputError("질문을 입력해 주세요.")
@@ -206,6 +210,23 @@ class QAService:
                 except GenerationError as exc:
                     log.warning("영어 질문 번역 실패, 원문으로 검색: %s", exc)
             ask_text = question + ENGLISH_DIRECTIVE.format(ko=search_query)
+
+        # 이어지는 질문("27년도거는?", "근데 아까 그거"): 앞 대화를 보고 혼자서도 뜻이 통하는 질문으로 바꿔 검색한다.
+        turns = clean_history(history)
+        rewritten = None
+        if turns and not english and is_follow_up(question):
+            rewrite = getattr(self.generator, "rewrite_query", None)
+            if rewrite:
+                try:
+                    rewritten = rewrite(question, turns) or None
+                except GenerationError as exc:
+                    log.warning("이어지는 질문 재작성 실패, 앞 질문과 합쳐 검색: %s", exc)
+            # AI가 없거나 실패하면 바로 앞 질문의 낱말을 함께 검색한다.
+            search_query = rewritten or f"{turns[-1]['q']} {question}"
+            ask_text = question + HISTORY_DIRECTIVE.format(
+                history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in turns),
+                meaning=search_query)
+            log.info("이어지는 질문 %r → 검색어 %r", question, search_query)
 
         top_k = self.settings.top_k_llm if is_llm else self.settings.top_k
         threshold = self.settings.min_coverage_llm if is_llm else self.settings.min_coverage
@@ -447,6 +468,42 @@ _MY_DOCS_RE = re.compile(
     re.IGNORECASE,
 )
 _SUMMARY_RE = re.compile(r"요약|정리해|핵심|간추|줄여|무슨\s*내용|어떤\s*내용|내용\s*(알려|설명|뭐)|summar", re.IGNORECASE)
+
+
+# 이어지는 질문에 붙이는 맥락. 답은 여전히 [참고 자료]로만 하고, 이전 답변은 근거가 아니다.
+HISTORY_DIRECTIVE = ("\n\n(이 질문은 앞 대화에 이어지는 질문입니다. 뜻: {meaning}\n"
+                     "앞 대화는 질문의 뜻을 이해하는 데만 쓰고, 사실은 [참고 자료]로만 답하세요.\n"
+                     "[앞 대화]\n{history})")
+HISTORY_TURNS = 3          # 맥락으로 쓰는 최근 대화 수
+HISTORY_ANSWER_CHARS = 300  # 앞 답변은 앞부분만
+
+# 앞 대화에 기대는 질문의 표시: 지시어, '아까', '~거는?', '~도?', 짧은 되묻기
+_FOLLOW_UP_RE = re.compile(
+    r"^(근데|그럼|그러면|그러니까|그리고|그건|그거|그것|저거|그때|거기|또|아니)\b|^(그|저)\s|"
+    r"아까|방금|위에서|그거|그건|그것|저거|거기서|그 ?(파일|자료|기간|날짜|학교|장학금|조건)|"
+    r"\S+(거|것)(는|은|도)\s*[?？]?\s*$|"
+    r"\S+거는|\S+것도|"
+    r"(아니야|아니고|아닌가|말고|맞아|맞지|맞나)\s*[?？]?\s*$|"
+    r"^\S{1,12}(은|는|도|이랑|하고)\s*(요)?\s*[?？]\s*$"
+)
+
+
+def is_follow_up(question: str) -> bool:
+    """'27년도거는 아직 없지?', '근데 왜 아까…', '전과 아니야?', '2학기는?' 같은 이어지는 질문인지."""
+    return bool(_FOLLOW_UP_RE.search((question or "").strip()))
+
+
+def clean_history(history: list[dict] | None) -> list[dict]:
+    """화면이 보낸 대화 기록을 최근 HISTORY_TURNS개, 길이 제한한 {q, a} 목록으로 정리한다."""
+    turns = []
+    for t in history or []:
+        if not isinstance(t, dict):
+            continue
+        q = str(t.get("q") or "").strip()[:300]
+        a = str(t.get("a") or "").strip()[:HISTORY_ANSWER_CHARS]
+        if q:
+            turns.append({"q": q, "a": a})
+    return turns[-HISTORY_TURNS:]
 
 
 PRIVATE_QUESTION = "(내 자료에 대한 질문 · 내용 비공개)"

@@ -804,6 +804,7 @@
       school = select.value;
       try { localStorage.setItem(SCHOOL_KEY, school); } catch {}
       rangePicked = true;
+      chatHistory.length = 0;   // 학교를 직접 바꾸면 앞 대화 맥락은 버린다
       onSchoolChanged();
     });
     $("#school-row").hidden = false;
@@ -819,6 +820,10 @@
 
   // 히어로의 '질문 시작하기' → 입력창으로 이동 후 포커스
   $("#hero-ask").addEventListener("click", () => { q.scrollIntoView({ behavior: "smooth", block: "center" }); q.focus({ preventScroll: true }); });
+
+  // 이어지는 질문용 최근 대화 (이 화면에서만 기억, 새로고침하거나 학교를 바꾸면 비움)
+  const HISTORY_TURNS = 3;
+  const chatHistory = [];
 
   $("#ask-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -837,8 +842,16 @@
     chat.append(bubble, card);   // 메신저처럼 새 메시지는 맨 아래에
     scrollChat();
     try {
-      const res = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(askedSchool ? { question, scope, school: askedSchool } : { question, scope }) });
+      // 최근 대화를 함께 보내 "27년도거는?" 같은 이어지는 질문을 이해하게 한다 (서버는 저장하지 않음)
+      const payload = { question, scope, history: chatHistory.slice(-HISTORY_TURNS) };
+      if (askedSchool) payload.school = askedSchool;
+      const res = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       const data = await res.json();
+      // 상담 안내·표현 안내는 맥락에 넣지 않는다
+      if (data.mode !== "crisis" && data.mode !== "moderated") {
+        chatHistory.push({ q: question, a: (data.answer || "").slice(0, 300) });
+        if (chatHistory.length > HISTORY_TURNS) chatHistory.splice(0, chatHistory.length - HISTORY_TURNS);
+      }
       // 질문에서 학교를 알아들었으면("난 대가대야") 선택 상자도 그 학교로 바꿔 다음 질문부터 그 학교로 찾는다
       if (data.school && data.school !== school && [...$("#school").options].some((o) => o.value === data.school)) {
         school = data.school;
