@@ -64,6 +64,13 @@ CREATE TABLE IF NOT EXISTS chat_logs (
 CREATE INDEX IF NOT EXISTS idx_chat_logs_created_at ON chat_logs (created_at);
 CREATE INDEX IF NOT EXISTS idx_chat_logs_prompt_version ON chat_logs (prompt_version);
 
+CREATE TABLE IF NOT EXISTS app_settings (   -- 관리자 화면에서 바꾸는 값 (공지 배너, 하루 질문 제한)
+    key         TEXT PRIMARY KEY,
+    value       TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    updated_by  TEXT
+);
+
 CREATE TABLE IF NOT EXISTS feedback (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     log_id      INTEGER NOT NULL REFERENCES chat_logs(id) ON DELETE CASCADE,
@@ -238,6 +245,27 @@ class Store:
     def log_owner(self, log_id: int) -> str | None:
         row = self._conn.execute("SELECT owner_id FROM chat_logs WHERE id = ?", (log_id,)).fetchone()
         return row[0] if row else None
+
+    # ---------- 관리자 ----------
+    def get_setting(self, key: str) -> str | None:
+        row = self._conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_setting(self, key: str, value: str, updated_by: str | None = None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (?, ?, ?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at,"
+                " updated_by = excluded.updated_by", (key, value, _now(), updated_by))
+            self._conn.commit()
+
+    def delete_log(self, log_id: int) -> bool:
+        """질문 기록 하나와 그 피드백을 지운다 (관리자: 부적절한 질문 정리)."""
+        with self._lock:
+            self._conn.execute("DELETE FROM feedback WHERE log_id = ?", (log_id,))
+            cur = self._conn.execute("DELETE FROM chat_logs WHERE id = ?", (log_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def upsert_feedback(self, log_id: int, owner_id: str, rating: int, comment: str | None) -> None:
         """같은 답변에 다시 누르면 마지막 선택으로 바꾼다 (중복 클릭 정책)."""

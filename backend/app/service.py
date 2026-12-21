@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import threading
@@ -12,6 +13,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 from .config import Settings
 from .llm import ENGLISH_DIRECTIVE, GENERAL, GROUNDED, NOT_FOUND, GenerationError, Generator
@@ -340,8 +342,65 @@ class QAService:
             "followups": followups,     # 이어서 물어보기 버튼 (최대 3개)
         }
 
+    # ---------- 관리자 설정 (공지 배너, 하루 질문 제한) ----------
+    LIMIT_KEYS = ("daily_question_limit", "daily_ip_limit", "daily_total_limit")
+    NOTICE_LEVELS = ("info", "warn")
+
+    def _setting_json(self, key: str) -> dict:
+        try:
+            value = json.loads(self.store.get_setting(key) or "{}")
+            return value if isinstance(value, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def limits(self) -> dict:
+        """하루 질문 제한. 관리자 화면에서 정한 값이 있으면 그것, 없으면 환경변수 값. 0 = 제한 없음."""
+        saved = self._setting_json("limits")
+        out = {}
+        for k in self.LIMIT_KEYS:
+            v = saved.get(k)
+            out[k] = int(v) if isinstance(v, int) and v >= 0 else getattr(self.settings, k)
+        return out
+
+    def set_limits(self, values: dict, admin: str) -> dict:
+        new = self.limits()
+        for k in self.LIMIT_KEYS:
+            if k in values and values[k] is not None:
+                v = values[k]
+                if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 100_000:
+                    raise UserInputError("질문 제한은 0~100000 사이 정수로 입력해 주세요 (0 = 제한 없음).")
+                new[k] = v
+        self.store.set_setting("limits", json.dumps(new), admin)
+        log.info("관리자 %s: 하루 질문 제한 변경 %s", admin, new)
+        return new
+
+    def notice(self) -> dict:
+        """공지 배너. 꺼져 있거나 문구가 없으면 enabled=False."""
+        saved = self._setting_json("notice")
+        text = str(saved.get("text") or "").strip()
+        level = saved.get("level") if saved.get("level") in self.NOTICE_LEVELS else "info"
+        return {"enabled": bool(saved.get("enabled")) and bool(text), "text": text, "level": level,
+                "updated_at": saved.get("updated_at")}
+
+    def set_notice(self, text: str, level: str, enabled: bool, admin: str) -> dict:
+        text = (text or "").strip()
+        if len(text) > 300:
+            raise UserInputError("공지는 300자 이내로 써 주세요.")
+        if enabled and not text:
+            raise UserInputError("공지 문구를 입력해 주세요.")
+        value = {"text": text, "level": level if level in self.NOTICE_LEVELS else "info", "enabled": bool(enabled),
+                 "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        self.store.set_setting("notice", json.dumps(value, ensure_ascii=False), admin)
+        log.info("관리자 %s: 공지 %s", admin, "켬" if value["enabled"] else "끔")
+        return self.notice()
+
+    def delete_log(self, log_id: int, admin: str) -> None:
+        if not self.store.delete_log(log_id):
+            raise NotFoundError("이미 지워졌거나 없는 질문 기록이에요.")
+        log.info("관리자 %s: 질문 기록 #%d 삭제", admin, log_id)
+
     def _check_daily_limit(self, owner_id: str, client_ip: str | None) -> None:
-        cfg = self.settings
+        cfg = SimpleNamespace(**self.limits())
         now = datetime.now(KST)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         if cfg.daily_total_limit and self.store.count_questions_since(day_start) >= cfg.daily_total_limit:

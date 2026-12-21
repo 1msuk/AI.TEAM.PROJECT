@@ -15,11 +15,12 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from . import admin as admin_auth
 from .config import ROOT_DIR, Settings, load_settings
 from .llm import build_generator
 from .retriever import BM25Index
@@ -42,6 +43,23 @@ class AskIn(BaseModel):
     school: str | None = Field(None, max_length=40, description="학교 이름(파일명 앞부분). 비우면 전체 학교")
     history: list[Turn] = Field(default_factory=list, max_length=6,
                                 description="최근 대화(오래된 것부터). 이어지는 질문을 이해하는 데만 쓰고 저장하지 않음")
+
+
+class LoginIn(BaseModel):
+    username: str = Field(..., max_length=40)
+    password: str = Field(..., max_length=200)
+
+
+class NoticeIn(BaseModel):
+    text: str = Field("", max_length=300)
+    level: str = "info"
+    enabled: bool = False
+
+
+class LimitsIn(BaseModel):
+    daily_question_limit: int | None = None
+    daily_ip_limit: int | None = None
+    daily_total_limit: int | None = None
 
 
 class FeedbackIn(BaseModel):
@@ -98,6 +116,64 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError):
         return JSONResponse({"detail": str(exc)}, status_code=404)
+
+    # ---------- 관리자 (admin.py) ----------
+    admin_users = admin_auth.parse_admin_users(settings.admin_users)
+    admin_secret = admin_auth.session_secret(settings)
+    login_limiter = admin_auth.LoginLimiter()
+    if admin_users:
+        logging.getLogger("app").info("관리자 계정 %d개 등록됨", len(admin_users))
+
+    def admin_dep(admin_session: str | None = Cookie(default=None)) -> str:
+        user = admin_auth.read_token(admin_session, admin_secret, admin_users)
+        if not user:
+            raise HTTPException(401, "관리자 로그인이 필요해요.")
+        return user
+
+    @app.post("/api/admin/login")
+    def admin_login(body: LoginIn, request: Request, response: Response):
+        if not admin_users:
+            raise HTTPException(503, "관리자 계정이 아직 설정되지 않았어요 (Render 환경변수 ADMIN_USERS).")
+        ip = client_ip(request)
+        if login_limiter.blocked(ip):
+            raise HTTPException(429, "로그인을 여러 번 실패했어요. 10분 뒤 다시 시도해 주세요.")
+        stored = admin_users.get(body.username.strip())
+        if not stored or not admin_auth.verify_password(body.password, stored):
+            login_limiter.fail(ip)
+            raise HTTPException(401, "아이디 또는 비밀번호가 맞지 않아요.")
+        login_limiter.reset(ip)
+        secure = request.url.hostname not in {"localhost", "127.0.0.1", "testserver"}
+        response.set_cookie(admin_auth.COOKIE_NAME, admin_auth.make_token(body.username.strip(), admin_secret),
+                            max_age=admin_auth.SESSION_SECONDS, httponly=True, secure=secure, samesite="strict",
+                            path="/api/admin")
+        logging.getLogger("app").info("관리자 로그인: %s", body.username.strip())
+        return {"username": body.username.strip()}
+
+    @app.post("/api/admin/logout", status_code=204)
+    def admin_logout(response: Response):
+        response.delete_cookie(admin_auth.COOKIE_NAME, path="/api/admin")
+
+    @app.get("/api/admin/me")
+    def admin_me(user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        return {"username": user, "notice": svc.notice(), "limits": svc.limits()}
+
+    @app.put("/api/admin/notice")
+    def admin_notice(body: NoticeIn, user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        return svc.set_notice(body.text, body.level, body.enabled, user)
+
+    @app.put("/api/admin/limits")
+    def admin_limits(body: LimitsIn, user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        return svc.set_limits(body.model_dump(), user)
+
+    @app.delete("/api/admin/logs/{log_id}", status_code=204)
+    def admin_delete_log(log_id: int, user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        svc.delete_log(log_id, user)
+
+    @app.get("/api/notice")
+    def notice(svc: QAService = Depends(service_dep)):
+        """사이트 맨 위 공지 배너 (누구나)."""
+        n = svc.notice()
+        return n if n["enabled"] else {"enabled": False}
 
     @app.get("/api/health")
     def health(svc: QAService = Depends(service_dep)):

@@ -256,6 +256,29 @@
   .followup:hover { background: var(--primary); color: #fff; }
   html[data-theme="dark"] .followup { border-color: #33427a; }
   html[data-theme="dark"] .followup:hover { color: #0b1120; }
+  /* 공지 배너 */
+  .notice-bar { background: var(--primary-weak); border-bottom: 1px solid #c7d2fe; }
+  .notice-bar.warn { background: #fff4e5; border-bottom-color: #f6c88f; }
+  .notice-inner { max-width: 1040px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: flex-start; gap: 10px; }
+  .notice-inner p { margin: 0; flex: 1; font-size: 14px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; word-break: keep-all; }
+  .notice-close { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 0 4px; }
+  html[data-theme="dark"] .notice-bar { border-bottom-color: #33427a; }
+  html[data-theme="dark"] .notice-bar.warn { background: #2a2113; border-bottom-color: #4a3a17; }
+  /* 관리자 */
+  .admin-card { margin-bottom: 16px; }
+  .admin-form { display: grid; gap: 12px; max-width: 520px; }
+  .admin-form label { display: grid; gap: 6px; font-size: 13px; font-weight: 700; color: var(--muted); }
+  .admin-form input, .admin-form textarea, .admin-form select { font: inherit; font-size: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--text); }
+  .admin-form .admin-check { display: flex; align-items: center; gap: 8px; color: var(--text); }
+  .admin-form .admin-check input { width: 18px; height: 18px; }
+  .admin-form .btn { justify-self: start; }
+  .admin-msg { margin: 0; font-size: 13px; color: var(--muted); min-height: 1em; }
+  .admin-msg.err { color: var(--bad); } .admin-msg.ok { color: var(--ok); }
+  .admin-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; font-weight: 700; }
+  .admin-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  .admin-hash summary { cursor: pointer; font-weight: 700; }
+  .admin-hash textarea { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
+  .log-del { margin-left: auto; border: 1px solid var(--line); background: var(--card); color: var(--bad); font: inherit; font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 999px; cursor: pointer; }
   .logs-card { margin-top: 16px; }
   .logs-card .card-title { flex-wrap: wrap; gap: 8px; }
   .log-filters { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -398,6 +421,15 @@
     </button>
   </div>
 </header>
+
+<!-- 공지 배너: 관리자가 켠 공지를 모두에게 보여 준다 (GET /api/notice) -->
+<div class="notice-bar" id="notice-bar" hidden>
+  <div class="notice-inner">
+    <span class="notice-icon" aria-hidden="true">📢</span>
+    <p id="notice-text"></p>
+    <button type="button" class="notice-close" id="notice-close" aria-label="공지 닫기">✕</button>
+  </div>
+</div>
 
 <main>
   <!-- ==========================================================================
@@ -547,6 +579,69 @@
     </div>
     <p class="notice" id="updated"></p>
   </section>
+
+  <!-- ==========================================================================
+       관리자 (푸터의 '관리자'로 들어옴). 계정은 Render 환경변수 ADMIN_USERS
+       ========================================================================== -->
+  <section id="tab-admin" class="tab">
+    <div class="page-head">
+      <h2>관리자</h2>
+      <p>공지 배너, 하루 질문 제한을 바꾸고 대시보드의 부적절한 질문 기록을 지울 수 있어요.</p>
+    </div>
+
+    <div class="card admin-card" id="admin-login">
+      <div class="card-title">관리자 로그인</div>
+      <form id="admin-login-form" class="admin-form">
+        <label>아이디<input id="admin-id" autocomplete="username" required maxlength="40"></label>
+        <label>비밀번호<input id="admin-pw" type="password" autocomplete="current-password" required maxlength="200"></label>
+        <button class="btn" type="submit">로그인</button>
+        <p class="admin-msg" id="admin-login-msg" role="status"></p>
+      </form>
+    </div>
+
+    <div id="admin-panel" hidden>
+      <div class="admin-head">
+        <span id="admin-who"></span>
+        <button class="btn outline" type="button" id="admin-logout">로그아웃</button>
+      </div>
+      <div class="admin-grid">
+        <div class="card admin-card">
+          <div class="card-title">공지 배너</div>
+          <form id="notice-form" class="admin-form">
+            <label>공지 문구 (300자 이내)<textarea id="notice-input" maxlength="300" rows="3" placeholder="예) 12/24~12/26 서버 점검으로 답변이 늦을 수 있어요."></textarea></label>
+            <label>종류
+              <select id="notice-level"><option value="info">안내 (파란색)</option><option value="warn">주의 (주황색)</option></select>
+            </label>
+            <label class="admin-check"><input type="checkbox" id="notice-enabled"> 사이트에 공지 띄우기</label>
+            <button class="btn" type="submit">공지 저장</button>
+            <p class="admin-msg" id="notice-msg" role="status"></p>
+          </form>
+        </div>
+        <div class="card admin-card">
+          <div class="card-title">하루 질문 제한 <small>0 = 제한 없음 · 한국 시간 자정 초기화</small></div>
+          <form id="limits-form" class="admin-form">
+            <label>사용자 1명당<input type="number" id="lim-user" min="0" max="100000" required></label>
+            <label>같은 네트워크(IP)당<input type="number" id="lim-ip" min="0" max="100000" required></label>
+            <label>서비스 전체<input type="number" id="lim-total" min="0" max="100000" required></label>
+            <button class="btn" type="submit">제한 저장</button>
+            <p class="admin-msg" id="limits-msg" role="status"></p>
+          </form>
+        </div>
+      </div>
+      <p class="notice">부적절한 질문 삭제: 대시보드의 '최근 질문과 답변'에서 각 기록의 🗑 삭제 버튼을 누르세요 (로그인한 동안만 보여요).</p>
+    </div>
+
+    <details class="card admin-card admin-hash">
+      <summary>계정 해시 만들기 (새 관리자 계정 등록용)</summary>
+      <p class="notice">비밀번호는 이 브라우저 안에서만 계산되고 어디에도 보내지 않아요. 나온 한 줄을 Render 환경변수 <b>ADMIN_USERS</b>에 넣으세요 (여러 명이면 쉼표로 이어 붙이기).</p>
+      <form id="hash-form" class="admin-form">
+        <label>아이디 (영문·숫자)<input id="hash-id" pattern="[A-Za-z0-9_\-]{2,20}" required maxlength="20"></label>
+        <label>비밀번호 (8자 이상)<input id="hash-pw" type="password" minlength="8" required autocomplete="new-password"></label>
+        <button class="btn outline" type="submit">해시 만들기</button>
+        <textarea id="hash-out" rows="3" readonly hidden></textarea>
+      </form>
+    </details>
+  </section>
 </main>
 
 <!-- ============================================================================
@@ -562,6 +657,7 @@
       <button data-tab="ask">질문하기</button>
       <button data-tab="docs">자료</button>
       <button data-tab="stats">대시보드</button>
+      <button data-tab="admin">관리자</button>
     </div>
   </div>
 </footer>
@@ -673,6 +769,7 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
     if (name === "docs") loadDocs();
     if (name === "stats") loadStats();
+    if (name === "admin") loadAdmin();
   }
   document.querySelectorAll("[data-tab]").forEach((btn) => btn.addEventListener("click", () => showTab(btn.dataset.tab)));
 
@@ -1190,6 +1287,107 @@
       $("#updated").textContent = `마지막 갱신: ${new Date(s.updated_at).toLocaleString("ko-KR")} · 표본이 적을 때는 비율을 조심해서 해석하세요.`;
     } catch (err) { $("#kpis").replaceChildren(el("p", { class: "error" }, err.message)); }
   }
+  // ---------- 공지 배너 (모두) ----------
+  const NOTICE_SEEN = "notice_closed";
+  async function loadNotice() {
+    try {
+      const n = await (await fetch("/api/notice")).json();
+      const key = n.enabled ? `${n.updated_at}|${n.text}` : "";
+      let closed = null; try { closed = sessionStorage.getItem(NOTICE_SEEN); } catch {}
+      $("#notice-bar").hidden = !n.enabled || closed === key;
+      if (!n.enabled) return;
+      $("#notice-text").textContent = n.text;
+      $("#notice-bar").classList.toggle("warn", n.level === "warn");
+      $("#notice-close").onclick = () => { $("#notice-bar").hidden = true; try { sessionStorage.setItem(NOTICE_SEEN, key); } catch {} };
+    } catch { /* 공지는 없어도 서비스는 그대로 */ }
+  }
+  loadNotice();
+
+  // ---------- 관리자 ----------
+  let adminUser = null;   // 로그인한 관리자 아이디 (쿠키는 HttpOnly라 화면은 /api/admin/me 로만 확인)
+  async function adminApi(path, options = {}) {
+    const res = await fetch(path, { credentials: "same-origin", ...options,
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) } });
+    if (!res.ok) {
+      let detail = `요청 실패 (HTTP ${res.status})`;
+      try { const b = await res.json(); if (typeof b.detail === "string") detail = b.detail; } catch {}
+      const err = new Error(detail); err.status = res.status; throw err;
+    }
+    return res.status === 204 ? null : res.json();
+  }
+  function setMsg(id, text, kind = "") { const m = $(id); m.textContent = text; m.className = `admin-msg ${kind}`; }
+
+  async function loadAdmin() {
+    try { renderAdmin(await adminApi("/api/admin/me")); }
+    catch { adminUser = null; $("#admin-login").hidden = false; $("#admin-panel").hidden = true; }
+  }
+  function renderAdmin(me) {
+    adminUser = me.username;
+    $("#admin-login").hidden = true; $("#admin-panel").hidden = false;
+    $("#admin-who").textContent = `👤 ${me.username} 님으로 로그인함`;
+    $("#notice-input").value = me.notice.text || "";
+    $("#notice-level").value = me.notice.level || "info";
+    $("#notice-enabled").checked = !!me.notice.enabled;
+    $("#lim-user").value = me.limits.daily_question_limit;
+    $("#lim-ip").value = me.limits.daily_ip_limit;
+    $("#lim-total").value = me.limits.daily_total_limit;
+  }
+  $("#admin-login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    setMsg("#admin-login-msg", "확인 중…");
+    try {
+      await adminApi("/api/admin/login", { method: "POST", body: JSON.stringify({ username: $("#admin-id").value.trim(), password: $("#admin-pw").value }) });
+      $("#admin-pw").value = ""; setMsg("#admin-login-msg", "");
+      await loadAdmin();
+    } catch (err) { setMsg("#admin-login-msg", err.message, "err"); }
+  });
+  $("#admin-logout").addEventListener("click", async () => {
+    try { await adminApi("/api/admin/logout", { method: "POST" }); } catch {}
+    adminUser = null; loadAdmin();
+  });
+  $("#notice-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await adminApi("/api/admin/notice", { method: "PUT", body: JSON.stringify({
+        text: $("#notice-input").value, level: $("#notice-level").value, enabled: $("#notice-enabled").checked }) });
+      setMsg("#notice-msg", "저장했어요. 사이트 맨 위에 바로 반영돼요.", "ok");
+      try { sessionStorage.removeItem(NOTICE_SEEN); } catch {}
+      loadNotice();
+    } catch (err) { setMsg("#notice-msg", err.message, "err"); if (err.status === 401) loadAdmin(); }
+  });
+  $("#limits-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const v = await adminApi("/api/admin/limits", { method: "PUT", body: JSON.stringify({
+        daily_question_limit: Number($("#lim-user").value), daily_ip_limit: Number($("#lim-ip").value),
+        daily_total_limit: Number($("#lim-total").value) }) });
+      setMsg("#limits-msg", `저장했어요: 1명 ${v.daily_question_limit} · IP ${v.daily_ip_limit} · 전체 ${v.daily_total_limit}`, "ok");
+    } catch (err) { setMsg("#limits-msg", err.message, "err"); if (err.status === 401) loadAdmin(); }
+  });
+  async function deleteLog(it) {
+    if (!window.confirm(`이 질문 기록을 지울까요? 되돌릴 수 없어요.\n\n"${it.question.slice(0, 80)}"`)) return;
+    try {
+      await adminApi(`/api/admin/logs/${it.id}`, { method: "DELETE" });
+      logItems = logItems.filter((x) => x.id !== it.id); renderLogs();
+    } catch (err) { alert(err.message); if (err.status === 401) { adminUser = null; renderLogs(); } }
+  }
+  // 대시보드를 열기 전에 로그인 상태를 미리 확인해 둔다 (조용히, 실패해도 무시)
+  adminApi("/api/admin/me").then((me) => { adminUser = me.username; }).catch(() => {});
+
+  // 계정 해시 만들기: 서버 admin.py 와 같은 PBKDF2-SHA256 (200,000회), 브라우저 안에서만 계산
+  $("#hash-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = $("#hash-out");
+    try {
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const key = await crypto.subtle.importKey("raw", new TextEncoder().encode($("#hash-pw").value), "PBKDF2", false, ["deriveBits"]);
+      const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: 200000 }, key, 256);
+      const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
+      out.value = `${$("#hash-id").value.trim()}:pbkdf2_sha256$200000$${hex(salt)}$${hex(bits)}`;
+      out.hidden = false; out.select(); $("#hash-pw").value = "";
+    } catch { out.value = "이 브라우저에서는 만들 수 없어요 (https 주소에서 열어 주세요)."; out.hidden = false; }
+  });
+
   // ---------- 대시보드: 최근 질문과 답변 ----------
   let logItems = [], logFilter = "all";
   const MODE_LABEL = { grounded: "자료 근거", general: "일반 대화", not_found: "찾지 못함", error: "오류", crisis: "상담 안내", moderated: "표현 안내" };
@@ -1225,7 +1423,8 @@
           el("span", { class: `mode-b ${it.mode}` }, MODE_LABEL[it.mode] || it.mode),
           it.school ? el("span", {}, it.school) : null,
           el("span", {}, new Date(it.created_at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })),
-          el("span", {}, `${(it.latency_ms / 1000).toFixed(1)}초`)),
+          el("span", {}, `${(it.latency_ms / 1000).toFixed(1)}초`),
+          adminUser ? el("button", { type: "button", class: "log-del", title: "이 질문 기록 삭제", onclick: () => deleteLog(it) }, "🗑 삭제") : null),
         el("p", { class: "log-q" }, `Q. ${it.question}`),
         answer,
         it.sources.length ? el("div", { class: "log-src" }, "📄 " + it.sources.map((x) => `${x.file} · ${x.page}쪽`).join(", ")) : null,

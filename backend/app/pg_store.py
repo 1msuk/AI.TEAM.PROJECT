@@ -65,6 +65,20 @@ class PgStore:
                 "Supabase SQL Editor에서 database/supabase_schema.sql 을 먼저 실행하세요."
             )
         self._has_school = self._ensure_column("chat_logs", "school", "text")
+        self._has_settings = self._ensure_settings_table()
+
+    def _ensure_settings_table(self) -> bool:
+        """관리자 설정 테이블(공지 배너, 하루 질문 제한)을 만든다. 권한이 없으면 관리자 설정 없이 동작한다."""
+        try:
+            with self._pool.connection() as conn, conn.transaction():
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS app_settings (key text PRIMARY KEY, value text NOT NULL,"
+                    " updated_at timestamptz NOT NULL DEFAULT now(), updated_by text)")
+                conn.execute("ALTER TABLE app_settings ENABLE ROW LEVEL SECURITY")
+            return True
+        except Exception as exc:  # noqa: BLE001 - 권한 부족 등. 서비스는 계속 돌아가야 한다
+            log.warning("app_settings 테이블을 만들지 못해 관리자 설정을 쓸 수 없습니다: %s", exc)
+            return False
 
     def _ensure_column(self, table: str, column: str, sql_type: str) -> bool:
         """예전 스키마로 만든 DB에 새 열을 추가한다. 권한이 없으면 열 없이 동작한다 (로그에 학교만 빠짐)."""
@@ -196,6 +210,29 @@ class PgStore:
         with self._pool.connection() as conn:
             row = conn.execute("SELECT owner_id FROM chat_logs WHERE id = %s", (log_id,)).fetchone()
         return row[0] if row else None
+
+    # ---------- 관리자 ----------
+    def get_setting(self, key: str) -> str | None:
+        if not self._has_settings:
+            return None
+        with self._pool.connection() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = %s", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_setting(self, key: str, value: str, updated_by: str | None = None) -> None:
+        if not self._has_settings:
+            raise RuntimeError("app_settings 테이블이 없어 저장할 수 없습니다 (database/supabase_schema.sql 실행 필요).")
+        with self._pool.connection() as conn:
+            conn.execute(
+                "INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES (%s, %s, now(), %s)"
+                " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now(),"
+                " updated_by = EXCLUDED.updated_by", (key, value, updated_by))
+
+    def delete_log(self, log_id: int) -> bool:
+        """질문 기록 하나와 그 피드백을 지운다 (feedback은 on delete cascade)."""
+        with self._pool.connection() as conn:
+            cur = conn.execute("DELETE FROM chat_logs WHERE id = %s", (log_id,))
+            return cur.rowcount > 0
 
     def upsert_feedback(self, log_id: int, owner_id: str, rating: int, comment: str | None) -> None:
         """같은 답변에 다시 누르면 마지막 선택으로 바꾼다 (중복 클릭 정책)."""

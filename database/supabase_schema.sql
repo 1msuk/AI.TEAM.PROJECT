@@ -77,8 +77,17 @@ create table if not exists feedback (
 );
 create index if not exists idx_feedback_log_id on feedback (log_id);
 
+-- ---------- 관리자 설정 (공지 배너, 하루 질문 제한). 서버가 시작할 때도 없으면 만든다 ----------
+create table if not exists app_settings (
+  key         text primary key,
+  value       text not null,
+  updated_at  timestamptz not null default now(),
+  updated_by  text
+);
+
 -- ---------- RLS: 켜고, 정책은 만들지 않는다 ----------
 alter table documents enable row level security;
 alter table chunks    enable row level security;
 alter table chat_logs enable row level security;
 alter table feedback  enable row level security;
+alter table app_settings enable row level security;

@@ -93,6 +93,11 @@ class Settings:
     daily_question_limit: int = field(default_factory=lambda: _env_int("DAILY_QUESTION_LIMIT", 10))  # 사용자 1명
     daily_ip_limit: int = field(default_factory=lambda: _env_int("DAILY_IP_LIMIT", 50))              # 같은 IP
     daily_total_limit: int = field(default_factory=lambda: _env_int("DAILY_TOTAL_LIMIT", 300))       # 서비스 전체
+    # 위 세 값은 관리자 화면에서 바꾸면 DB(app_settings)의 값이 우선한다.
+
+    # 관리자 계정 (admin.py 참고). ADMIN_USERS가 비어 있으면 관리자 기능이 꺼진다.
+    admin_users: str = field(default_factory=lambda: os.getenv("ADMIN_USERS", ""))
+    admin_secret: str | None = field(default_factory=lambda: os.getenv("ADMIN_SECRET") or None)
 
     # 검색 설정 (Day 10 실험에서 조정할 값)
     chunk_chars: int = field(default_factory=lambda: _env_int("CHUNK_CHARS", 400))

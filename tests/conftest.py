@@ -30,7 +30,7 @@ def reset_postgres(url: str) -> None:
 
     with psycopg.connect(url, autocommit=True) as conn:
         conn.execute(SCHEMA_SQL.read_text(encoding="utf-8"))
-        conn.execute("TRUNCATE documents, chunks, chat_logs, feedback RESTART IDENTITY CASCADE")
+        conn.execute("TRUNCATE documents, chunks, chat_logs, feedback, app_settings RESTART IDENTITY CASCADE")
 
 
 @pytest.fixture(params=BACKENDS)
