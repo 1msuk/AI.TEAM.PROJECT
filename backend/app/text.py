@@ -122,10 +122,13 @@ def tokenize(text: str, drop_stopwords: bool = False) -> list[str]:
         tokens.append(word)
         if len(word) >= 3 and not word.isdigit():
             tokens.extend(word[i : i + 2] for i in range(len(word) - 1))
-        # 조사로 잘못 뗀 경우를 대비해 원래 어절의 끝 2글자도 넣는다.
-        # 예) "일반전과" → 조사 '과'를 떼어 "일반전"이 되면 "전과"로 검색이 안 되던 문제
-        if raw != word and len(raw) >= 3 and not raw.isdigit():
-            tokens.append(raw[-2:])
+        # '과'·'와'는 조사이기도 하고 명사의 끝 글자이기도 하다 (전과, 결과, 효과).
+        # "일반전과(는)"에서 '과'를 조사로 떼면 "일반전"이 되어 "전과"로 검색이 안 되므로, 떼어 낸 자리의
+        # 두 글자("전"+"과")를 함께 넣는다. 모든 어절에 끝 2글자를 넣으면 "휴학하려면"의 "려면" 같은
+        # 잡음이 섞여 검색 정확도가 떨어진다 (2026-12-21 평가 76% → 71%로 확인).
+        suffix = raw[len(word):] if raw.startswith(word) else ""
+        if word and suffix[:1] in ("과", "와") and not word.isdigit():
+            tokens.append(word[-1] + suffix[0])
         tokens.extend(_canonical_extras(word))
     return tokens
 

@@ -106,3 +106,53 @@ def test_crisis_shows_hotlines_and_hides_text_on_dashboard(settings, q):
     assert res["mode"] == safety.CRISIS and llm.calls == [] and "109" in res["answer"]
     shown = svc.recent_logs(5)[0]
     assert shown["question"] == "(상담 연락처를 안내한 질문 · 내용 비공개)"
+
+
+# 2026-12-21 피드백: '내 자료'라는 말 없이 요약을 부탁하면 올린 파일을 못 찾던 문제
+@pytest.mark.parametrize("q", ["올린거 요약해줘", "이 파일 요약해줘", "업로드한 거 무슨 내용이야", "방금 올린 거 정리해줘",
+                               "요약해줘", "이거 요약 좀", "정리해 주세요", "아까 업로드한 pdf 핵심만"])
+def test_summary_of_upload_without_saying_my_documents(q):
+    from app.service import asks_about_upload
+    assert asks_about_upload(q)
+
+
+@pytest.mark.parametrize("q", ["등록금 올린 거 사실이야?", "학사일정 요약해줘", "장학제도 정리해줘", "휴학 신청 언제야",
+                               "전과 조건 요약해줘"])
+def test_school_summaries_are_not_taken_for_uploads(q):
+    from app.service import asks_about_upload
+    assert not asks_about_upload(q)
+
+
+@pytest.mark.parametrize("q", ["올린거 요약해줘", "이 파일 요약해줘", "요약해줘"])
+def test_upload_summary_passes_my_file_to_ai(settings, q):
+    from app.llm import parse_model_answer
+
+    class Spy:
+        name = "spy"
+
+        def generate(self, question, hits):
+            self.files = {h.chunk.filename for h in hits}
+            return parse_model_answer("전과 신청은 1월 6일부터입니다. [1]", len(hits))
+
+    spy = Spy()
+    svc = QAService(settings, open_store(settings), BM25Index(), spy)
+    svc.ingest_school_dir(SAMPLE_DIR)
+    _upload_jeongwa(svc)
+    res = svc.ask(USER_A, q, "all", None)
+    assert spy.files == {"2027학년도 1학기 일반전과 시행 안내.pdf"} and res["mode"] == "grounded"
+
+
+def test_bare_summary_without_uploads_stays_on_school_material(settings):
+    """올린 자료가 없으면 '요약해줘'를 내 자료로 돌리지 않는다 ('올린 자료가 없어요' 안내로 막히지 않게)."""
+    from app.llm import parse_model_answer
+
+    class Spy:
+        name = "spy"
+
+        def generate(self, question, hits):
+            return parse_model_answer("NOT_FOUND", len(hits))
+
+    svc = QAService(settings, open_store(settings), BM25Index(), Spy())
+    svc.ingest_school_dir(SAMPLE_DIR)
+    res = svc.ask(USER_A, "요약해줘", "all", None)
+    assert "아직 올린 자료가 없어요" not in res["answer"]
