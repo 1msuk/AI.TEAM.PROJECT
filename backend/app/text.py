@@ -95,6 +95,8 @@ SYNONYMS: dict[str, tuple[str, ...]] = {
     "성적장학": ("성적우수장학", "학업성적우수장학", "학기성적우수장학", "성적장학금"),
     "형제자매": ("한가정재학생", "천마가족"),
     "수강포기": ("수강취소", "수강철회"),
+    "진로": ("취업", "취직", "일자리"),
+    "통학버스": ("셔틀", "셔틀버스", "스쿨버스", "순환버스"),
 }
 _VARIANT_TO_CANON = {v: canon for canon, variants in SYNONYMS.items() for v in variants}
 

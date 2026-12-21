@@ -186,3 +186,10 @@ def test_synonyms_link_school_specific_terms():
     assert "군휴학" in tokenize("입영휴학은 3년 이내이다")
     assert "전역" in tokenize("제대하고 언제 복학해?", drop_stopwords=True)
     assert "군휴학" not in tokenize("일반휴학 기간")
+
+
+def test_synonyms_link_career_and_bus_terms():
+    """학생 표현(취업, 셔틀)과 자료 표현(진로, 통학버스)이 같은 검색어로 이어진다 (2026-12-21 자료 추가)."""
+    from app.text import tokenize
+    assert "진로" in tokenize("공대 나오면 어디로 취업해?")
+    assert "통학버스" in tokenize("셔틀 몇 시에 있어?")
