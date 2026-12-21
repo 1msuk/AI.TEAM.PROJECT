@@ -1,4 +1,4 @@
-# AI.TEAM.PROJECT · 근거형 학사 도우미
+# 학사톡 · 근거형 학사 도우미 (AI.TEAM.PROJECT)
 
 클로드 링크 : https://claude.ai/share/515b1733-4bc1-4cfc-b7f3-ac80b2aabc1c
 
@@ -9,11 +9,13 @@ AI 프로덕트 과정(2026.12.15 ~ 2027.1.6, 15일) 팀 프로젝트 저장소�
 
 | 항목 | 내용 |
 |---|---|
-| 배포 주소 | https://ai-team-project-rkd5.onrender.com/ (Render 무료 플랜 · 15분 미사용 시 잠들어 첫 접속에 약 1분) |
-| 현재 단계 | Day 2 (2026-12-16) |
+| 배포 주소 | https://ai-team-project-rkd5.onrender.com/ (Render 무료 플랜 · 싱가포르 · 15분 미사용 시 잠들어 첫 접속에 약 1분) |
+| 배포 구성 | 화면·서버: Render (`frontend/index.html` + FastAPI) · DB: Supabase PostgreSQL (서울) · AI: Gemini |
+| 현재 단계 | Day 5 (2026-12-21) |
 | 대상 학교 | 대구가톨릭대, 경북대, 영남대, 계명대, 대구대, 금오공대 (학교 자료 31종) |
-| 검증 상태 | 자동 테스트 37개 통과, 학교별 대표 질문 30개 모두 근거 답변, 6개 학교 공통 질문 56/60 |
-| AI 답변 | Gemini(gemini-3.5-flash-lite) + 프롬프트 v2: 가상 자료 평가 근거 정확도 100%, 지어낸 답 0건, 평균 2.3초 (2026-12-16). 키가 없으면 근거 문장 인용 방식 |
+| 검증 상태 | GitHub CI 자동 테스트 360개 통과 (SQLite·PostgreSQL 두 저장소 모두), 학교별 대표 질문 30개 모두 근거 답변 |
+| AI 답변 | Gemini(gemini-3.5-flash-lite) + 프롬프트 v3: 자료 근거 답변, 이어서 물어보기(추천 질문), 앞 대화 기억, 말투 요청. 키가 없으면 근거 문장 인용 방식 |
+| 관리자 | 공지 배너, 하루 질문 제한 조절, 부적절한 질문 기록 삭제, 대시보드(관리자만) |
 
 | 첫 화면 | 대구가톨릭대 답변 | 영남대 답변 |
 |---|---|---|
@@ -26,7 +28,7 @@ AI 프로덕트 과정(2026.12.15 ~ 2027.1.6, 15일) 팀 프로젝트 저장소�
 2. [DB 구조](#db-구조)
 3. [지금까지 한 것](#지금까지-한-것)
 4. [여기까지 오는 길 - 실패와 복구의 기록](#여기까지-오는-길---실패와-복구의-기록)
-5. [실행 방법](#실행-방법)
+5. [실행 방법](#실행-방법) (관리자 계정 만들기 포함)
 6. [구조](#구조)
 7. [학교 자료](#학교-자료)
 8. [평가](#평가)
@@ -116,7 +118,18 @@ erDiagram
 | 삭제 연쇄 | 문서를 지우면 조각이, 질문 기록을 지우면 피드백이 함께 지워짐 (`on delete cascade`) |
 | 사용자 구분 | 로그인 대신 브라우저의 익명 UUID를 `owner_id`로 저장. 내 자료는 본인만 조회·삭제 |
 | 접근 권한 | 브라우저는 DB에 직접 접속하지 않고 서버만 `DATABASE_URL`로 접속. 모든 테이블에 RLS를 켜고 공개 정책은 만들지 않음 (공개 키로는 읽기·쓰기 불가) |
-| 개인정보 | 실명·학번을 받지 않음. 공개 대시보드에는 집계만, 질문 목록은 긴 숫자·이메일을 가려서 표시 |
+| 개인정보 | 실명·학번을 받지 않음. 대시보드는 관리자만 볼 수 있고, 질문 목록은 긴 숫자·이메일을 가리고 사용자 ID를 빼고 표시. 내 자료로 한 질문·위기 상담·부적절한 질문은 내용을 숨김 |
+
+**DB 코드는 어디를 고치나** (12-21 정리)
+
+| 파일 | 역할 |
+|---|---|
+| `backend/app/db_common.py` | 두 저장소가 같이 쓰는 것: 학교 자료 소유자 값, 문서 행, 대시보드·최근 기록 결과 모양, **저장소가 갖춰야 할 메서드 목록(`StoreAPI`)**. 맨 위에 DB 코드 지도 |
+| `backend/app/store.py` | SQLite 저장소 (로컬 개발·테스트) + 저장소 선택 `open_store()` |
+| `backend/app/pg_store.py` | Supabase PostgreSQL 저장소 (배포). `store.py`와 메서드 이름·입출력이 같음 |
+| `database/supabase_schema.sql` | Supabase 테이블 정의 (SQLite 표는 `store.py`의 `SCHEMA`) |
+
+새 기능에 DB가 필요하면: ① `StoreAPI`에 메서드 한 줄 추가 → ② `store.py`와 `pg_store.py`에 같은 이름으로 구현 → ③ 새 테이블·열이면 `SCHEMA`와 `supabase_schema.sql`을 둘 다 수정. 한쪽에 빠뜨리면 `tests/test_db_common.py`가 실패해서 알려 줍니다.
 
 ## 지금까지 한 것
 
@@ -128,10 +141,17 @@ erDiagram
 | 동의어 연결 | 완료 | 군휴학/입영휴학/군입대휴학, 제대/전역, 기말고사/정기시험 등 학교마다 다른 용어를 같은 단어로 검색 |
 | 실제 학교 자료 | 완료 | 6개 대학 31종. 공식 홈페이지와 팀원이 받은 학교 배포 문서(PDF·HWP·공지)를 출처·확인일과 함께 정리 |
 | 화면 (Streamlit) | 완료·배포 | 학교 선택, 학교별 자주 묻는 질문, 근거 카드, 피드백, 내 PDF 업로드, 대시보드 |
-| 화면 (HTML) | 완료 | `frontend/index.html` 리디자인 ver.2 (Streamlit 화면도 같은 톤으로 맞춤) |
+| 화면 (HTML) | 완료·배포 | `frontend/index.html`. 메신저형 대화창, 다크 모드, 답변 복사, 모바일 하단 탭바. 서비스 이름 **학사톡** |
+| 답변 형식 (v3) | 완료·배포 | "💡 이렇게 이해했어요", ■ 소제목·• 목록으로 정리, 답변 아래 **이어서 물어보기** 버튼 3개 |
+| 대화 기억 | 완료·배포 | 최근 3번의 대화를 함께 보내 "27년도거는?", "아까 그거"를 이해. 반말 등 말투 요청도 유지 |
+| 내 자료 | 완료·배포 | 올린 PDF로 질문·요약("내 자료 요약해줘"), 가진 자료 목록 안내 |
+| 안전 응답 | 완료·배포 | 자살·자해 표현에는 상담 전화(109, 1577-0199, 1388, 119/112) 안내, 욕설에는 정중한 안내 (AI를 부르지 않음) |
+| 하루 질문 제한 | 완료·배포 | 사용자 1명·같은 IP·서비스 전체 기준. 환경변수 기본값, 관리자 화면에서 바로 바꿀 수 있음 |
+| 관리자 | 완료·배포 | 사이트 맨 아래 **관리자**에서 로그인. 공지 배너(오늘 하루 보지 않기, 스크롤해도 따라옴), 하루 질문 제한, 부적절한 질문 기록 삭제 |
+| 대시보드 | 완료·배포 | **관리자만** 볼 수 있음. 질문 수·응답 시간·도움 비율 등 지표, 최근 질문·AI 답변·피드백 목록 |
 | AI 답변 (Claude) | 코드 완료 | `LLM_PROVIDER=anthropic` + 키 등록 시 동작. 실제 키로는 아직 미확인 |
-| AI 답변 (Gemini) | 완료 | `LLM_PROVIDER=gemini`. 프롬프트 v2로 학교 질문은 자료 근거, 인사·소개·일반 질문은 일반 답변. 실제 키로 평가 완료 |
-| Supabase 저장소 | 코드 완료 | `DB_BACKEND=supabase`. 로컬 PostgreSQL 16에서 API 테스트 전체 통과, 실제 Supabase 연결은 미확인 |
+| AI 답변 (Gemini) | 완료·배포 | `LLM_PROVIDER=gemini`, `PROMPT_VERSION=v3`. 학교 질문은 자료 근거, 인사·소개·일반 질문은 일반 답변. 사용량이 몰려 생기는 오류(503 등)는 자동으로 두 번 다시 시도 |
+| Supabase 저장소 | 완료·운영 | `DB_BACKEND=supabase`. 서울 리전 프로젝트에 연결해 운영 중, RLS 켜짐. CI에서 PostgreSQL로도 전체 테스트 |
 | 평가 | 측정 | 가상 자료 평가 세트: 근거 인용 방식 76% (13/17), Gemini + v2 100% (17/17), 지어낸 답 모두 0건 |
 | 성적표 대조 | 예정 | Day 11 이후 |
 
@@ -228,7 +248,7 @@ HWP를 HTML로 변환한 뒤 표의 행과 칸을 직접 읽어 내는 방식으
 - 일부 공지는 **저해상도 캡처**로만 받아 판독 가능한 항목만 넣었습니다.
 - Gemini 답변은 가상 자료 평가 세트로만 확인했습니다. 실제 6개 대학 자료로는 아직 평가하지 않았습니다.
 - "4월 10일에 휴학하면 등록금은?"처럼 **날짜를 기준표에 대입해 계산하는 질문**은 지금 방식(문장 인용)으로는 답하지 못합니다.
-- Supabase 저장소는 실제 Supabase 프로젝트에 연결해 확인하는 일이 남아 있습니다.
+- 사용자가 올린 PDF **원본**은 아직 Render 서버 디스크에 저장돼, 서버가 다시 켜지면 원본 열기가 안 될 수 있습니다 (검색용 조각은 DB에 남음).
 
 ---
 
@@ -244,7 +264,7 @@ HWP를 HTML로 변환한 뒤 표의 행과 칸을 직접 읽어 내는 방식으
 
 API 키가 없어도 6개 대학 자료로 바로 질문해 볼 수 있습니다.
 
-### Streamlit 화면으로 실행 (배포 화면과 같음)
+### Streamlit 화면으로 실행 (예전 배포 화면)
 ```bash
 pip install -r requirements.txt
 streamlit run streamlit_app.py
@@ -267,7 +287,7 @@ python tools/evaluate.py --name baseline          # 평가 세트 채점
 LLM_PROVIDER = "gemini"
 GEMINI_API_KEY = "발급받은_키"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 ```
 - 키는 Google AI Studio에서 발급합니다. 무료 등급은 보낸 내용이 Google 제품 개선에 쓰일 수 있으니 실제 성적표 같은 개인정보는 보내지 않습니다.
 - `GEMINI_THINKING_LEVEL`(기본 `low`): Gemini 3 계열은 답하기 전에 '생각'을 하며, 기본값이면 느리고 답이 비어 '찾지 못함'으로 보인 적이 있어 낮춰 둡니다.
@@ -275,8 +295,18 @@ PROMPT_VERSION = "v2"
 
 Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습니다.
 
+### 프롬프트 v3: 이어서 물어보기와 정리된 답변 (현재 배포)
+`PROMPT_VERSION=v3`은 아래 v2 규칙을 그대로 두고 다음을 더합니다 (`prompts/v3.txt`).
+
+| 추가된 것 | 내용 |
+|---|---|
+| 이렇게 이해했어요 | AI가 이해한 질문을 한 줄로 보여 줌 (질문과 같거나 너무 길면 숨김) |
+| 이어서 물어보기 | 답변 끝에 추천 질문 3개. 누르면 바로 질문 (찾지 못함일 때는 숨김) |
+| 정리된 답변 | `■ 소제목`, `• 목록`으로 8줄 이내 |
+| 앞 대화 | 최근 3번의 대화를 참고로 함께 보냄. "아까 뭐라고 했지?", "반말로 해 줘"에도 답함 |
+
 ### 프롬프트 v2: 학교 질문과 일반 대화 구분
-`PROMPT_VERSION=v2`이면 AI가 질문을 두 종류로 나눠 답합니다. 근거 인용 방식(`LLM_PROVIDER=none`)에서는 예전과 같습니다.
+`PROMPT_VERSION=v2`(또는 v3)이면 AI가 질문을 두 종류로 나눠 답합니다. 근거 인용 방식(`LLM_PROVIDER=none`)에서는 예전과 같습니다.
 
 | 질문 종류 | 예시 | 답하는 방식 | 응답 `mode` |
 |---|---|---|---|
@@ -287,11 +317,43 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 - AI를 쓸 때는 점수로 자르지 않고 **상위 5개 후보(`TOP_K_LLM`)의 쪽 전체**를 넘깁니다 (근거 인용 방식은 기준 0.45, 상위 3개 조각). 오타·구어체·"자료↔서류" 같은 다른 표현에서 정답 쪽이 걸러지던 문제 때문입니다. 관련 없는 자료는 AI가 NOT_FOUND로 거릅니다.
 - 안전장치: 자료가 0개인데 근거 번호를 붙인 답, **자료와 질문 어디에도 없는 숫자**가 들어간 답은 서버가 버립니다. 끄려면 `GENERAL_CHAT=0`.
 
+### 관리자 계정 만들기
+관리자 화면(사이트 맨 아래 **관리자**)에서 공지 배너, 하루 질문 제한, 부적절한 질문 기록 삭제를 하고 대시보드를 봅니다. 계정은 **Render 환경변수 `ADMIN_USERS`** 하나로 관리합니다.
+
+1. 각자 사이트 맨 아래 **관리자** → **계정 해시 만들기**에서 아이디·비밀번호(8자 이상)를 넣고 한 줄을 만듭니다. 비밀번호는 브라우저 안에서만 계산되고 어디에도 보내지 않습니다. 터미널에서는 `python -m app.admin hash`(backend 폴더)로도 만듭니다.
+2. Render → **ai-team-project** → **Environment** → **Edit**에서 `ADMIN_USERS` 값에 넣고 **Save, rebuild, and deploy**를 누릅니다. 여러 명이면 쉼표로 이어 붙입니다 (띄어쓰기 없이).
+   ```
+   ADMIN_USERS=아이디1:pbkdf2_sha256$200000$...,아이디2:pbkdf2_sha256$200000$...
+   ```
+3. 배포가 끝나면 관리자 화면에서 로그인합니다. 로그인하면 메뉴에 **대시보드**가 나타납니다.
+
+- 비밀번호 자체는 어디에도 저장하지 않고 해시(PBKDF2-SHA256, 20만 번)만 저장합니다. 비밀번호를 잊으면 해시를 새로 만들어 바꿔 넣습니다.
+- 로그인은 8시간 유지되는 쿠키(HttpOnly·Secure·SameSite=Strict)로 합니다. 같은 IP에서 10분 안에 5번 틀리면 잠시 막힙니다.
+- 팀원을 빼려면 `ADMIN_USERS`에서 그 사람의 줄을 지우고 저장합니다. 바로 로그인할 수 없게 됩니다.
+- 해시 만들기 화면은 누구나 열 수 있지만 계산기일 뿐이라, `ADMIN_USERS`에 넣지 않은 계정으로는 로그인할 수 없습니다.
+
+### 환경변수 한눈에 보기
+
+| 이름 | 예시·기본값 | 설명 |
+|---|---|---|
+| `DB_BACKEND` | `sqlite` / `supabase` | 저장소 선택. 배포는 `supabase` |
+| `DATABASE_URL` | (비밀) | Supabase Session pooler 연결 문자열. 비밀번호에 `@`, `#` 같은 특수문자가 있으면 주소가 깨지니 주의 |
+| `LLM_PROVIDER` | `gemini` | `none`이면 근거 문장 인용 방식 |
+| `GEMINI_API_KEY` | (비밀) | 서버에만 둠 |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | |
+| `PROMPT_VERSION` | `v3` | `prompts/v3.txt` |
+| `DAILY_QUESTION_LIMIT` / `DAILY_IP_LIMIT` / `DAILY_TOTAL_LIMIT` | 배포 1000 / 1000 / 1000 | 하루 질문 제한 (사용자 1명 / 같은 IP / 전체). 0이면 끔. 관리자 화면에서 바꾸면 그 값이 우선 |
+| `ADMIN_USERS` | `아이디:해시,…` | 관리자 계정 (위 설명) |
+| `ADMIN_SECRET` | (선택) | 로그인 쿠키 서명 키. 없으면 다른 비밀값으로 자동 생성 |
+| `PYTHON_VERSION` | `3.12.8` | Render용 |
+
+전체 목록과 설명은 [`.env.example`](.env.example)에 있습니다. 비밀값은 저장소에 넣지 말고 Render 환경변수나 `.env`에만 둡니다.
+
 ### Supabase에 연결하기 (배포용)
 기본값은 `DB_BACKEND=sqlite`라서 키 없이 로컬에서 그대로 개발할 수 있습니다. 배포하거나 팀이 같은 데이터를 봐야 할 때만 바꿉니다.
 운영 프로젝트: `ai-team-project` (서울 ap-northeast-2, 2026-12-18 생성, 스키마 적용 완료).
 
-1. (새 프로젝트일 때만) Supabase 대시보드 > **SQL Editor**에서 `database/supabase_schema.sql` 전체를 붙여 넣고 **Run**. Table Editor에 `documents`, `chunks`, `chat_logs`, `feedback` 네 표가 보이면 성공입니다.
+1. (새 프로젝트일 때만) Supabase 대시보드 > **SQL Editor**에서 `database/supabase_schema.sql` 전체를 붙여 넣고 **Run**. Table Editor에 `documents`, `chunks`, `chat_logs`, `feedback`, `app_settings` 다섯 표가 보이면 성공입니다. (`app_settings`가 없으면 서버가 켜질 때 만듭니다.)
 2. 상단 **Connect** > **Session pooler**의 연결 문자열을 복사하고 `[YOUR-PASSWORD]`를 DB 비밀번호로 바꿉니다. (Direct connection은 IPv6 전용이라 안 될 수 있습니다.)
 3. `.env`(또는 Secrets)에 `DB_BACKEND=supabase`, `DATABASE_URL=복사한_문자열`을 넣고 다시 실행합니다. FastAPI 서버와 Streamlit 화면 모두 이 설정을 따릅니다.
 4. 질문 후 Table Editor의 `chat_logs`에 행이 생기면 연결된 것입니다.
@@ -309,29 +371,31 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
    │  질문 + 자료 범위(전체/학교/내 자료) + 학교 선택
    ▼
 [backend/app/service.py]
-   1) 입력 확인 (빈 질문, 300자 초과, 범위 값)
-   2) 볼 수 있는 자료만 고름: 선택한 학교 자료 + 내 자료
-   3) 검색: BM25 + 한국어 어미 제거 + 2글자 단위 + 학교별 동의어   retriever.py, text.py
-   4) 질문 핵심어가 충분히 맞는 조각만 남김 (MIN_COVERAGE)
-   5) 답변: 근거 문장 인용(기본) 또는 Claude API                  llm.py (키는 여기만)
-   6) (선택) 검증: 숫자·문장이 근거에 실제로 있는지                verifier.py
-   7) 응답 시간 측정, 로그 저장                                  store.py
+   1) 입력 확인 (빈 질문, 300자 초과, 범위 값), 하루 질문 제한
+   2) 안전 확인: 위기 표현 → 상담 전화 안내, 욕설 → 정중한 안내 (AI 안 부름)  safety.py
+   3) 볼 수 있는 자료만 고름: 선택한 학교 자료 + 내 자료
+   4) 검색: BM25 + 한국어 어미 제거 + 2글자 단위 + 학교별 동의어   retriever.py, text.py
+   5) 이어지는 질문이면 앞 대화로 질문을 다시 씀 (최근 3번)
+   6) 답변: 근거 문장 인용 또는 Gemini/Claude (프롬프트 v3)          llm.py (키는 여기만)
+   7) (선택) 검증: 숫자·문장이 근거에 실제로 있는지                verifier.py
+   8) 응답 시간 측정, 로그 저장                                  store.py / pg_store.py
    ▼
-{answer, sources[{file, page, excerpt}], found, log_id, latency_ms, prompt_version}
+{answer, sources[{file, page, excerpt}], found, mode, school, lang, understood, followups,
+ log_id, latency_ms, prompt_version}
 ```
 
 ```
 .
-├── streamlit_app.py   # 배포 화면 (Streamlit)
-├── backend/app/       # 서버 코드: 검색, 답변, 저장
-├── frontend/          # HTML 화면 (리디자인 ver.2)
+├── streamlit_app.py   # Streamlit 화면 (예전 배포 화면)
+├── backend/app/       # 서버 코드: 검색, 답변, 저장, 관리자
+├── frontend/          # HTML 화면 (현재 배포 화면, index.html 한 파일)
 ├── data/
 │   ├── schools/       # 실제 6개 대학 자료 (PDF) + src/ 원문 txt
 │   ├── sample_school/ # 테스트·평가용 가상 자료
 │   └── eval/          # 평가 세트
-├── prompts/           # AI 지시문 버전 (v1.txt ...)
+├── prompts/           # AI 지시문 버전 (v1.txt, v2.txt, v3.txt)
 ├── tools/             # make_school_pdfs.py, evaluate.py, collect_pdfs.py
-├── tests/             # 자동 테스트 37개
+├── tests/             # 자동 테스트 (CI에서 SQLite·PostgreSQL로 360개)
 ├── database/          # Supabase 스키마
 └── docs/              # 활동지, 기획, 화면 이미지
 ```
@@ -342,11 +406,14 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 | `text.py` | 줄바꿈 정리, 문장 나누기(날짜 보호), 조사 제거, 동의어 표준화 |
 | `pdf_loader.py` | PDF 검사, 쪽별 텍스트, 조각 나누기 |
 | `retriever.py` | BM25 검색, 질문 핵심어 범위(coverage) |
-| `llm.py` | 답변 생성기(근거 인용, Claude), 제목·출처 줄 제외 |
+| `llm.py` | 답변 생성기(근거 인용, Gemini, Claude), v3 끝줄(이해한 질문·추천 질문) 읽기, 사용량 오류 재시도 |
 | `verifier.py` | 답변 검증 규칙 |
+| `db_common.py` | 두 저장소 공통: 결과 모양, 저장소 메서드 목록(`StoreAPI`), DB 코드 지도 |
 | `store.py` | SQLite 저장소와 저장소 선택(`open_store`, `DB_BACKEND`) |
 | `pg_store.py` | PostgreSQL(Supabase) 저장소. `store.py`와 같은 메서드·같은 결과 |
-| `service.py` | 업로드·질문·피드백 흐름, 학교별 필터 |
+| `safety.py` | 위기 표현·욕설 감지와 고정 안내 문구 |
+| `admin.py` | 관리자 비밀번호 해시, 로그인 쿠키, 로그인 실패 제한 |
+| `service.py` | 업로드·질문·피드백 흐름, 학교별 필터, 대화 기억, 하루 질문 제한, 공지·설정 |
 | `main.py` | API |
 
 ### API
@@ -362,8 +429,15 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 | DELETE | `/api/documents/{id}` | 내 자료 삭제 (학교 자료는 삭제 불가) |
 | GET | `/api/documents/{id}/file` | 원본 PDF (내 자료 또는 학교 자료만) |
 | GET | `/api/notice` | 공지 배너 (모두) |
-| GET | `/api/admin/stats` | 대시보드 집계 (관리자 로그인 필요, 질문 원문은 포함하지 않음) |
-| GET | `/api/admin/logs` | 대시보드 최근 질문과 답변 (관리자 로그인 필요) |
+| POST | `/api/admin/login` · `/api/admin/logout` | 관리자 로그인·로그아웃 (쿠키) |
+| GET | `/api/admin/me` | 로그인한 관리자, 현재 공지·질문 제한 |
+| PUT | `/api/admin/notice` | 공지 배너 `{text, level: info/warn, enabled}` |
+| PUT | `/api/admin/limits` | 하루 질문 제한 `{daily_question_limit, daily_ip_limit, daily_total_limit}` |
+| DELETE | `/api/admin/logs/{id}` | 질문 기록과 그 피드백 삭제 |
+| GET | `/api/admin/stats` | 대시보드 집계 (질문 원문은 포함하지 않음) |
+| GET | `/api/admin/logs` | 대시보드 최근 질문과 답변 |
+
+`/api/admin/*`는 모두 관리자 로그인이 필요합니다 (없으면 401). 예전 `/api/stats`, `/api/logs`는 12-21에 없앴습니다.
 
 
 ## 학교 자료
@@ -496,7 +570,10 @@ MIN_COVERAGE=0.35 python tools/evaluate.py --name exp-04-coverage
 | "찾지 못했습니다"를 점수(score)가 아니라 질문 핵심어 범위(coverage)로 판단 | BM25 점수는 문서 길이와 단어 수에 따라 크기가 달라 기준값을 정하기 어려움. 범위는 0~1이라 해석과 조정이 쉬움 |
 | 키 없이 동작하는 근거 인용 방식을 기본값으로 | 지어낼 수 없어 기준선으로 쓰기 좋고, 키가 없어도 팀원 누구나 실행·시연 가능 |
 | 로컬 저장소를 Supabase와 같은 테이블 이름으로 | 배포 단계에서 저장소 모듈만 바꾸면 되도록 |
-| 대시보드 API는 집계 값만 반환 | 다른 사용자의 질문 원문이 노출되지 않게 |
+| 대시보드는 관리자만, 질문 목록은 가려서 | 다른 사용자의 질문이 공개되지 않게. 서버도 `/api/admin/*`에서 로그인을 확인 (화면에서 버튼만 숨기지 않음) |
+| 관리자 계정은 DB가 아니라 환경변수(`ADMIN_USERS`) | 가입 화면이 없어 아무나 계정을 만들 수 없고, 계정 추가·삭제는 Render 권한이 있는 사람만 가능 |
+| 위기·욕설 질문은 AI를 부르지 않고 고정 문구 | 민감한 순간에 AI가 엉뚱하게 답할 위험을 없애고, 질문 수 제한에도 세지 않음 |
+| 두 저장소의 공통 부분을 `db_common.py`로 | 같은 코드를 두 군데 고치다 한쪽을 빠뜨리는 일을 막기 위해 |
 | 학교 구분을 파일 이름 앞부분(`학교명_`)으로 | DB 구조를 바꾸지 않고 학교 추가 가능 |
 | 원문은 txt, 앱은 PDF를 읽음 | 사람이 고치기 쉽고 변경 이력이 깃허브에 남음. 날짜 하나 바뀌면 txt 한 줄 수정 |
 | 동의어를 표준 토큰으로 함께 색인 | 학교마다 다른 제도 이름을 임베딩 없이 연결 |
@@ -510,11 +587,12 @@ MIN_COVERAGE=0.35 python tools/evaluate.py --name exp-04-coverage
 | 날짜 계산이 필요한 질문 | "4월 10일에 휴학하면?"에 답하지 못함 | Claude API 연결 (검증기 유지) |
 | 학교 자료 간 날짜 충돌 | 연간 일정(안)과 세부 일정이 다를 수 있음 | 문서에 버전·우선순위 표기, 충돌 시 둘 다 보여 주기 |
 | 일부 자료가 검색 결과 문구·저해상도 캡처 | 세부 조건 누락 가능 | 원문 PDF·HWP로 교체 |
-| 익명 ID 기반 사용자 구분 | 인증이 아님 | Supabase 익명 로그인 + RLS |
+| 익명 ID 기반 사용자 구분 | 인증이 아님 (관리자만 로그인) | Supabase 익명 로그인 + RLS |
 | 학사 기준은 학기마다 바뀜 | 자료가 오래되면 틀린 답 | 학기별 파일 이름 규칙, 출처 URL 정기 점검 자동화 |
-| 실제 Supabase 연결 미확인 | 로컬 PostgreSQL로만 검증 | Supabase 프로젝트에 스키마 적용 후 `DB_BACKEND=supabase`로 확인 |
 | 업로드한 PDF 원본은 서버 디스크에 저장 | 배포 서버가 재시작되면 원본 열기가 안 될 수 있음 (DB의 조각·검색은 유지) | Supabase Storage로 옮기기 |
-| Gemini 무료 등급 한도·속도 | 429 오류, 응답 시간이 1~20초로 들쭉날쭉한 적 있음 | Flash-Lite 사용, 평가는 `--delay`, 시연 전 사용량 아끼기 |
+| Gemini 무료 등급 한도·속도 | 429·503 오류, 응답 시간이 1~20초로 들쭉날쭉한 적 있음 | 자동 재시도(1초, 2.5초 뒤), Flash-Lite 사용, 평가는 `--delay`, 시연 전 사용량 아끼기 |
+| 앞 대화의 순서를 헷갈림 | "반말 하라고 하기 전에 뭐라고 했어?"처럼 순서를 따지는 질문은 틀릴 때가 있음 (Flash-Lite 한계) | 앞 대화에 번호 붙이기, 더 큰 모델 비교 |
+| Render 자동 배포 꺼짐 | main에 올려도 사이트에 바로 반영되지 않음 | Render → Manual Deploy → Deploy latest commit (환경변수를 저장해도 배포됨) |
 | Gemini 평가는 가상 자료 기준 | 실제 6개 대학 자료에서 점수가 다를 수 있음 | 실제 자료용 평가 세트로 다시 측정 |
 
 ## 보안 원칙
@@ -529,6 +607,9 @@ MIN_COVERAGE=0.35 python tools/evaluate.py --name exp-04-coverage
 |---|---|
 | 2026-12-15 | Day 1: 팀 구성, 주제 논의, 저장소 생성, MVP 백엔드·테스트·평가 기준선 |
 | 2026-12-16 | Day 2: 주제 확정(학사 Q&A + 내 PDF + 성적표 대조), Streamlit 배포, 화면 리디자인, 6개 대학 실제 자료 31종, 학교 선택·동의어 검색 |
+| 2026-12-17 | Day 3: 서비스 이름 학사톡, 메신저형 대화창, 다크 모드, 답변 복사, 첫 화면 문구 정리 |
+| 2026-12-18 | Day 4: Supabase 운영 DB 연결(RLS), 학교 자료 폴더 동기화, 대시보드 최근 질문·답변·피드백, 내 자료 요약, 위기·욕설 안내 |
+| 2026-12-21 | Day 5: 대화 기억, 하루 질문 제한, 프롬프트 v3(이해한 질문·추천 질문·정리된 답변·말투 요청), Gemini 재시도, 관리자(공지 배너·질문 제한·기록 삭제), 대시보드 관리자 전용, DB 코드 정리(`db_common.py`) |
 
 
 ## 팀 조사 문서
