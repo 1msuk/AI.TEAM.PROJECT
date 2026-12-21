@@ -11,6 +11,7 @@ auth.uid()와 RLS로 바꾼다 (database/supabase_schema.sql 참고).
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -124,11 +125,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if admin_users:
         logging.getLogger("app").info("관리자 계정 %d개 등록됨", len(admin_users))
 
-    def admin_dep(admin_session: str | None = Cookie(default=None)) -> str:
-        user = admin_auth.read_token(admin_session, admin_secret, admin_users)
-        if not user:
-            raise HTTPException(401, "관리자 로그인이 필요해요.")
-        return user
+    def set_admin_cookie(request: Request, response: Response, user: str, exp: int | None = None) -> None:
+        secure = request.url.hostname not in {"localhost", "127.0.0.1", "testserver"}
+        token = admin_auth.make_token(user, admin_secret, exp=exp)
+        max_age = admin_auth.SESSION_SECONDS if exp is None else max(1, exp - int(time.time()))
+        response.set_cookie(admin_auth.COOKIE_NAME, token, max_age=max_age, httponly=True, secure=secure,
+                            samesite="strict", path="/api/admin")
+
+    def admin_dep(request: Request, response: Response, admin_session: str | None = Cookie(default=None)) -> str:
+        """관리자 확인. 확인될 때마다 '마지막 활동 시각'을 새로 써서, 3시간 동안 요청이 없을 때만 로그아웃된다."""
+        session = admin_auth.read_session(admin_session, admin_secret, admin_users)
+        if not session:
+            raise HTTPException(401, "관리자 로그인이 필요해요. (3시간 동안 활동이 없으면 자동으로 로그아웃돼요)")
+        set_admin_cookie(request, response, session["u"], exp=session["exp"])
+        return session["u"]
 
     @app.post("/api/admin/login")
     def admin_login(body: LoginIn, request: Request, response: Response):
@@ -142,10 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             login_limiter.fail(ip)
             raise HTTPException(401, "아이디 또는 비밀번호가 맞지 않아요.")
         login_limiter.reset(ip)
-        secure = request.url.hostname not in {"localhost", "127.0.0.1", "testserver"}
-        response.set_cookie(admin_auth.COOKIE_NAME, admin_auth.make_token(body.username.strip(), admin_secret),
-                            max_age=admin_auth.SESSION_SECONDS, httponly=True, secure=secure, samesite="strict",
-                            path="/api/admin")
+        set_admin_cookie(request, response, body.username.strip())
         logging.getLogger("app").info("관리자 로그인: %s", body.username.strip())
         return {"username": body.username.strip()}
 
@@ -155,7 +162,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/admin/me")
     def admin_me(user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
-        return {"username": user, "notice": svc.notice(), "limits": svc.limits()}
+        return {"username": user, "notice": svc.notice(), "limits": svc.limits(),
+                "idle_seconds": admin_auth.IDLE_SECONDS}
 
     @app.put("/api/admin/notice")
     def admin_notice(body: NoticeIn, user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):

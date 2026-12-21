@@ -1371,10 +1371,37 @@
 
   /** 로그인 상태에 따라 '대시보드' 메뉴를 보이거나 숨긴다 */
   function setAdmin(user) {
+    const wasLoggedIn = !!adminUser;
     adminUser = user;
     document.querySelectorAll(".admin-only").forEach((b) => { b.hidden = !user; });
+    if (user) { lastActive = Date.now(); lastPing = Date.now(); }
+    if (!user && wasLoggedIn && !manualLogout) {
+      // 서버가 로그인을 끊었거나(3시간 활동 없음, 8시간 지남) 화면에서 3시간 동안 움직임이 없었음
+      setMsg("#admin-login-msg", "3시간 동안 활동이 없어 자동으로 로그아웃됐어요. 다시 로그인해 주세요.", "err");
+      $("#admin-login").hidden = false; $("#admin-panel").hidden = true;
+    }
+    manualLogout = false;
     if (!user && $("#tab-stats").classList.contains("active")) showTab("admin");
   }
+
+  // ---------- 관리자 자동 로그아웃: 3시간 동안 활동이 없으면 (서버 admin.IDLE_SECONDS와 같은 값) ----------
+  const ADMIN_IDLE_MS = 3 * 60 * 60 * 1000;
+  const PING_EVERY_MS = 5 * 60 * 1000;   // 화면에서 움직이면 5분에 한 번 서버에 '활동 중'을 알린다
+  let lastActive = Date.now(), lastPing = Date.now(), manualLogout = false;
+  ["pointerdown", "keydown", "scroll", "touchstart"].forEach((ev) => window.addEventListener(ev, () => {
+    if (!adminUser) return;
+    lastActive = Date.now();
+    if (Date.now() - lastPing > PING_EVERY_MS) {
+      lastPing = Date.now();
+      adminApi("/api/admin/me").catch((err) => { if (err.status === 401) setAdmin(null); });
+    }
+  }, { passive: true }));
+  setInterval(() => {
+    if (adminUser && Date.now() - lastActive > ADMIN_IDLE_MS) {
+      adminApi("/api/admin/logout", { method: "POST" }).catch(() => {});
+      setAdmin(null);
+    }
+  }, 60 * 1000);
   async function loadAdmin() {
     try { renderAdmin(await adminApi("/api/admin/me")); }
     catch { setAdmin(null); $("#admin-login").hidden = false; $("#admin-panel").hidden = true; }
@@ -1401,7 +1428,7 @@
   });
   $("#admin-logout").addEventListener("click", async () => {
     try { await adminApi("/api/admin/logout", { method: "POST" }); } catch {}
-    setAdmin(null); loadAdmin();
+    manualLogout = true; setAdmin(null); loadAdmin();
   });
   $("#notice-form").addEventListener("submit", async (e) => {
     e.preventDefault();

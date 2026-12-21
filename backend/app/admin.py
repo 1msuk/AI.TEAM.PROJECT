@@ -1,4 +1,8 @@
-"""관리자 계정: Render 환경변수에 등록한 팀원 계정으로 로그인하고, 서버가 서명한 쿠키(8시간)로 확인한다.
+"""관리자 계정: Render 환경변수에 등록한 팀원 계정으로 로그인하고, 서버가 서명한 쿠키로 확인한다.
+
+로그인 유지
+  - 3시간 동안 관리자 활동(관리자 화면 요청)이 없으면 자동 로그아웃 (IDLE_SECONDS)
+  - 계속 활동해도 로그인한 지 8시간이 지나면 다시 로그인 (SESSION_SECONDS)
 
 환경변수
   ADMIN_USERS   아이디:비밀번호해시 를 쉼표로 이어 적는다. 비어 있으면 관리자 기능이 꺼진다.
@@ -22,7 +26,8 @@ import time
 
 ALGO = "pbkdf2_sha256"
 ITERATIONS = 200_000
-SESSION_SECONDS = 8 * 60 * 60
+SESSION_SECONDS = 8 * 60 * 60   # 로그인 후 최대 유지 시간
+IDLE_SECONDS = 3 * 60 * 60      # 이 시간 동안 활동이 없으면 자동 로그아웃 (12-21)
 COOKIE_NAME = "admin_session"
 MAX_FAILS, FAIL_WINDOW = 5, 10 * 60   # 같은 IP에서 10분 동안 5번 틀리면 잠깐 막는다
 
@@ -80,14 +85,19 @@ def _unb64(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
 
 
-def make_token(user: str, secret: bytes, *, now: float | None = None, ttl: int = SESSION_SECONDS) -> str:
-    payload = _b64(json.dumps({"u": user, "exp": int((now or time.time()) + ttl)}).encode("utf-8"))
+def make_token(user: str, secret: bytes, *, now: float | None = None, ttl: int = SESSION_SECONDS,
+               exp: int | None = None) -> str:
+    """로그인 쿠키 값. exp = 최대 유지 기한, act = 마지막 활동 시각. exp를 주면 기한은 그대로 두고 활동 시각만 새로 쓴다."""
+    now = now or time.time()
+    data = {"u": user, "exp": int(exp if exp is not None else now + ttl), "act": int(now)}
+    payload = _b64(json.dumps(data).encode("utf-8"))
     sig = _b64(hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest())
     return f"{payload}.{sig}"
 
 
-def read_token(token: str | None, secret: bytes, users: dict[str, str], *, now: float | None = None) -> str | None:
-    """서명이 맞고, 기한이 남았고, 아직 등록된 계정이면 아이디를 돌려준다."""
+def read_session(token: str | None, secret: bytes, users: dict[str, str], *,
+                 now: float | None = None, idle: int = IDLE_SECONDS) -> dict | None:
+    """서명이 맞고, 8시간 기한이 남았고, 3시간 안에 활동했고, 아직 등록된 계정이면 {u, exp, act}를 돌려준다."""
     if not token or "." not in token:
         return None
     payload, sig = token.rsplit(".", 1)
@@ -98,9 +108,18 @@ def read_token(token: str | None, secret: bytes, users: dict[str, str], *, now: 
         data = json.loads(_unb64(payload))
     except (ValueError, TypeError):
         return None
-    if data.get("exp", 0) < (now or time.time()) or data.get("u") not in users:
+    now = now or time.time()
+    exp = int(data.get("exp", 0))
+    act = int(data.get("act", exp - SESSION_SECONDS))   # 예전 쿠키에는 act가 없다 → 로그인 시각으로 본다
+    if exp < now or now - act > idle or data.get("u") not in users:
         return None
-    return data["u"]
+    return {"u": data["u"], "exp": exp, "act": act}
+
+
+def read_token(token: str | None, secret: bytes, users: dict[str, str], *, now: float | None = None) -> str | None:
+    """read_session의 아이디만 돌려준다."""
+    session = read_session(token, secret, users, now=now)
+    return session["u"] if session else None
 
 
 class LoginLimiter:

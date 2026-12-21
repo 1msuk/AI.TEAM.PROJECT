@@ -128,3 +128,43 @@ def test_admin_api_flow(admin_client):
     assert admin_client.delete(f"/api/admin/logs/{log_id}").status_code == 204
     assert admin_client.post("/api/admin/logout").status_code == 204
     assert admin_client.get("/api/admin/me").status_code == 401
+
+
+# ---------- 3시간 동안 활동이 없으면 자동 로그아웃 (12-21) ----------
+def test_idle_timeout_and_absolute_expiry():
+    secret, users = b"s" * 32, {"wonseok": "x"}
+    login = admin.make_token("wonseok", secret, now=1000)
+    three_h = admin.IDLE_SECONDS
+    assert admin.read_token(login, secret, users, now=1000 + three_h - 1) == "wonseok"     # 3시간 안: 유지
+    assert admin.read_token(login, secret, users, now=1000 + three_h + 1) is None          # 3시간 넘게 쉼: 로그아웃
+
+    # 2시간마다 활동하면 계속 유지되지만, 로그인 후 8시간이 지나면 끝
+    session = admin.read_session(login, secret, users, now=1000)
+    t, token = 1000, login
+    while True:
+        t += 2 * 60 * 60
+        session = admin.read_session(token, secret, users, now=t)
+        if session is None:
+            break
+        token = admin.make_token("wonseok", secret, now=t, exp=session["exp"])
+    assert t > 1000 + admin.SESSION_SECONDS - 2 * 60 * 60   # 8시간 기한 근처에서 끝남
+
+
+def test_old_cookie_without_activity_time():
+    # 배포 전 쿠키(act 없음)는 로그인 시각을 마지막 활동으로 본다
+    import base64, hashlib, hmac, json
+    secret, users = b"s" * 32, {"wonseok": "x"}
+    payload = base64.urlsafe_b64encode(json.dumps({"u": "wonseok", "exp": 1000 + admin.SESSION_SECONDS}).encode()).rstrip(b"=").decode()
+    sig = base64.urlsafe_b64encode(hmac.new(secret, payload.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+    old = f"{payload}.{sig}"
+    assert admin.read_token(old, secret, users, now=1000 + 60) == "wonseok"
+    assert admin.read_token(old, secret, users, now=1000 + admin.IDLE_SECONDS + 60) is None
+
+
+def test_admin_request_refreshes_activity(admin_client):
+    assert admin_client.post("/api/admin/login", json={"username": "wonseok", "password": PW}).status_code == 200
+    first = admin_client.cookies.get(admin.COOKIE_NAME)
+    res = admin_client.get("/api/admin/me")
+    assert res.status_code == 200 and res.json()["idle_seconds"] == admin.IDLE_SECONDS
+    assert admin.COOKIE_NAME in res.headers.get("set-cookie", "")   # 요청할 때마다 활동 시각을 새로 씀
+    assert first
