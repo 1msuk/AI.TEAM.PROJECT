@@ -19,7 +19,7 @@ from .config import Settings
 from .llm import ENGLISH_DIRECTIVE, GENERAL, GROUNDED, NOT_FOUND, GenerationError, Generator
 from .pdf_loader import PdfError, chunk_pages, extract_pages
 from .privacy import count_redactions, redact, redact_turns, redact_user_hits
-from .schools import SCHOOL_CONTACTS, contact_line, detect_school
+from .schools import SCHOOL_CONTACTS, contact_line, detect_school, strip_school_names
 from .retriever import BM25Index, IndexedChunk, SearchHit
 from . import safety
 from .store import SCHOOL_OWNER, DocumentRow, Store
@@ -253,12 +253,14 @@ class QAService:
         top_k = self.settings.top_k_llm if is_llm else self.settings.top_k
         threshold = self.settings.min_coverage_llm if is_llm else self.settings.min_coverage
         allowed = self._allowed_documents(owner_id, scope, school)
-        hits = self.index.search(search_query, allowed, top_k)
+        # 학교가 정해졌으면 검색 범위가 그 학교 자료뿐이므로, 검색어에서 학교 이름을 빼고 핵심 낱말로 순위를 매긴다
+        search_terms = strip_school_names(search_query, school)
+        hits = self.index.search(search_terms, allowed, top_k)
         # 내 자료가 있으면 전체 범위에서도 내 자료 조각에 자리를 남겨 둔다.
         # 학교 자료가 훨씬 많아서 "전과" 같은 질문이 학교 자료에만 밀려 내 자료가 빠지던 문제를 막는다.
         if scope == "all" and my_docs:
             mine_ids = {d.id for d in my_docs}
-            my_hits = [h for h in self.index.search(search_query, mine_ids, 2) if h.coverage >= 0.5]
+            my_hits = [h for h in self.index.search(search_terms, mine_ids, 2) if h.coverage >= 0.5]
             if my_hits:
                 keys = {(h.chunk.document_id, h.chunk.chunk_id) for h in my_hits}
                 hits = my_hits + [h for h in hits if (h.chunk.document_id, h.chunk.chunk_id) not in keys]

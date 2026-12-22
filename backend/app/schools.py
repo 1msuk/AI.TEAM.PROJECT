@@ -38,6 +38,23 @@ def _pattern(alias: str) -> re.Pattern:
 _PATTERNS = [(key, _pattern(a)) for key, aliases in SCHOOL_ALIASES.items() for a in sorted(aliases, key=len, reverse=True)]
 
 
+def strip_school_names(text: str, school: str | None) -> str:
+    """검색어에서 그 학교의 이름(별칭 포함)을 뺀다 (12-22).
+
+    학교를 정하면 검색 범위가 이미 그 학교 자료로 좁혀지므로, 이름은 순위에 도움이 되지 않는다.
+    오히려 '대구가톨릭대'가 대구·구가·가톨·톨릭·릭대 조각으로 나뉘어 '휴학' 같은 핵심 낱말보다 무겁게 계산되고,
+    학교 이름을 자주 적은 짧은 자료가 앞에 오던 문제가 있었다. 다 빼서 아무것도 안 남으면 원래 글을 돌려준다.
+    """
+    if not school or school not in SCHOOL_ALIASES:
+        return text
+    out = text or ""
+    for key, pat in _PATTERNS:
+        if key == school:
+            out = pat.sub(" ", out)
+    out = re.sub(r"\s+", " ", out).strip()
+    return out or text
+
+
 def detect_school(text: str, available: set[str] | None = None) -> str | None:
     """질문에 나온 학교 키를 돌려준다. 없거나 두 학교 이상이 나오면 None (어느 쪽인지 정하지 않음)."""
     found = {key for key, pat in _PATTERNS if pat.search(text or "")}

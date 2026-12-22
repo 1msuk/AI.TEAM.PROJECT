@@ -34,6 +34,19 @@ class SearchHit:
     coverage: float  # 질문의 핵심 토큰이 조각에 얼마나 들어 있는지 (0~1, idf 가중)
 
 
+# 질문 낱말이 파일 이름에도 있으면 점수를 조금 올린다 (12-22).
+# 자료가 많아지면서 "휴학 신청" 질문에 '휴학복학_안내.pdf'보다 휴학을 한 줄 언급한 '등록금 분납' 같은 자료가
+# 앞에 오던 문제를 막는다. 본문 점수가 0인 조각은 올리지 않는다 (파일 이름만으로는 검색되지 않음).
+FILENAME_BOOST = 0.6
+
+
+def _title_tokens(filename: str) -> set[str]:
+    """'대구가톨릭대_휴학복학_안내.pdf' → 학교 이름·확장자를 뺀 낱말 토큰 {'휴학', '복학', '안내', ...}"""
+    stem = filename.rsplit(".", 1)[0]
+    parts = stem.split("_", 1)
+    return set(tokenize((parts[1] if len(parts) == 2 else stem).replace("_", " ")))
+
+
 class BM25Index:
     def __init__(self, k1: float = 1.5, b: float = 0.75) -> None:
         self.k1, self.b = k1, b
@@ -108,6 +121,10 @@ class BM25Index:
                 score += idf[token] * freq * (self.k1 + 1) / denom
             matched_idf = sum(idf[t] for t in cov_tokens if t in tf)
             if score > 0:
+                title = _title_tokens(chunk.filename)
+                in_title = sum(idf[t] for t in cov_tokens if t in title)
+                if in_title:
+                    score *= 1 + FILENAME_BOOST * in_title / total_idf
                 hits.append(SearchHit(chunk, score, matched_idf / total_idf))
         hits.sort(key=lambda h: h.score, reverse=True)
         return hits[:top_k]

@@ -105,3 +105,13 @@ def test_english_question_is_redacted_before_translation(settings):
     svc = _service(settings, llm)
     svc.ask(USER_A, "My student ID is 20231234, how do I take a leave of absence?", "all")
     assert llm.sent and all("20231234" not in s for s in llm.sent)
+
+
+# ---------- 검색: 학교 이름이 핵심 낱말보다 무겁게 계산되던 문제 (12-22) ----------
+def test_strip_school_names():
+    from app.schools import strip_school_names
+    assert strip_school_names("대구가톨릭대 휴학 신청 기간 알려줘", "대구가톨릭대") == "휴학 신청 기간 알려줘"
+    assert strip_school_names("대가대 휴학", "대구가톨릭대") == "휴학"
+    assert strip_school_names("경북대 휴학", "대구가톨릭대") == "경북대 휴학"     # 다른 학교 이름은 그대로
+    assert strip_school_names("휴학 신청", None) == "휴학 신청"
+    assert strip_school_names("대구가톨릭대", "대구가톨릭대") == "대구가톨릭대"   # 다 빠지면 원문
