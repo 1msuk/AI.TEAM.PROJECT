@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -12,8 +13,10 @@ from app.pdf_loader import chunk_pages, extract_pages
 from app.privacy import strip_personal
 from app.retriever import BM25Index, IndexedChunk
 from app.schools import strip_school_names
+from app.service import QAService
+from app.store import open_store
 from app.text import expand_query
-from conftest import ROOT, headers
+from conftest import ROOT, USER_A, headers
 
 SCHOOL = "대구가톨릭대"
 
@@ -66,11 +69,25 @@ def test_personal_info_does_not_change_search(plain, with_personal):
     assert top(with_personal) == top(plain)
 
 
-def test_scholarship_criteria_page_reaches_ai():
-    index, allowed = _school_index()
-    query = expand_query(strip_personal("내 전화번호는 010-0000-0000이야. 성적우수장학금 조건 알려줘", frozenset()))
-    pages = [index.page_text(h.chunk.document_id, h.chunk.page) for h in index.search(query, allowed, 5)]
-    assert any("12학점 이상, 직전학기 성적 80점 이상" in p for p in pages)
+@pytest.mark.parametrize("question", [
+    "성적우수장학금 조건", "내 전화번호는 010-0000-0000이야. 성적우수장학금 조건 알려줘",
+])
+def test_scholarship_criteria_reaches_ai(settings, question):
+    """실제 학교 자료 전체를 넣고 물었을 때, 성적 기준이 적힌 쪽이 AI에게 전달되는지 끝까지 확인한다."""
+    seen: list[str] = []
+
+    class FakeAI:
+        name = "fake-llm"
+
+        def generate(self, _question, hits):
+            seen.extend(h.chunk.text for h in hits)
+            return parse_model_answer("NOT_FOUND", len(hits))
+
+    svc = QAService(settings, open_store(settings), BM25Index(), FakeAI())
+    svc.ingest_school_dir(ROOT / "data" / "schools")
+    svc.ask(USER_A, question, "all", SCHOOL)
+    # pypdf 버전에 따라 "80점"이 "80 점"으로 추출되므로 공백을 빼고 비교한다
+    assert "12학점이상,직전학기성적80점이상" in re.sub(r"\s+", "", "".join(seen))
 
 
 def test_grouped_citations_are_parsed_and_hidden():

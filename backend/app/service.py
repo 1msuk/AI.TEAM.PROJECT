@@ -263,7 +263,10 @@ class QAService:
         allowed = self._allowed_documents(owner_id, scope, school)
         # 학교가 정해졌으면 검색 범위가 그 학교 자료뿐이므로, 검색어에서 학교 이름을 빼고 핵심 낱말로 순위를 매긴다
         search_terms = strip_school_names(search_query, school)
-        hits = self.index.search(search_terms, allowed, top_k)
+        # AI에는 쪽 단위로 넘기므로(_expand_to_pages) 같은 쪽 조각이 자리를 겹쳐 차지하지 않게, 서로 다른 쪽 top_k개를 고른다
+        hits = self.index.search(search_terms, allowed, top_k * 3 if is_llm else top_k)
+        if is_llm:
+            hits = distinct_pages(hits, top_k)
         # 내 자료가 있으면 전체 범위에서도 내 자료 조각에 자리를 남겨 둔다.
         # 학교 자료가 훨씬 많아서 "전과" 같은 질문이 학교 자료에만 밀려 내 자료가 빠지던 문제를 막는다.
         if scope == "all" and my_docs:
@@ -717,6 +720,14 @@ def general_fact_numbers(answer: str, question: str) -> set[str]:
     """일반 대화 답변 속 학사 숫자 중 질문에 없는 것. 비어 있으면 통과."""
     asked = {_norm_number(n) for n in numbers_in(question)}
     return {n for n in _FACT_NUMBER_RE.findall(answer) if _norm_number(n) not in asked}
+
+
+def distinct_pages(hits: list[SearchHit], limit: int) -> list[SearchHit]:
+    """검색 순위를 지키면서 서로 다른 쪽의 조각만 limit개 남긴다."""
+    best: dict[tuple[str, int], SearchHit] = {}
+    for h in hits:
+        best.setdefault((h.chunk.document_id, h.chunk.page), h)
+    return list(best.values())[:limit]
 
 
 def sources_by_overlap(answer: str, hits: list[SearchHit], min_ratio: float = 0.5, limit: int = 2) -> list[SearchHit]:
