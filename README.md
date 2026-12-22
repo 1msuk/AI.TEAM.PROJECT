@@ -413,6 +413,7 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 | `store.py` | SQLite 저장소와 저장소 선택(`open_store`, `DB_BACKEND`) |
 | `pg_store.py` | PostgreSQL(Supabase) 저장소. `store.py`와 같은 메서드·같은 결과 |
 | `safety.py` | 위기 표현·욕설 감지와 고정 안내 문구 |
+| `privacy.py` | 외부 AI로 보내기 전 질문·앞 대화·내 자료에서 이메일·전화번호·학번 등 가리기 |
 | `admin.py` | 관리자 비밀번호 해시, 로그인 쿠키, 로그인 실패 제한 |
 | `service.py` | 업로드·질문·피드백 흐름, 학교별 필터, 대화 기억, 하루 질문 제한, 공지·설정 |
 | `main.py` | API |
@@ -597,6 +598,8 @@ MIN_COVERAGE=0.35 python tools/evaluate.py --name exp-04-coverage
 | Gemini 평가는 가상 자료 기준 | 실제 6개 대학 자료에서 점수가 다를 수 있음 | 실제 자료용 평가 세트로 다시 측정 |
 
 ## 보안 원칙
+API 요청·응답 JSON, 오류 코드, 화면의 로딩·오류 처리, 외부 AI 연결 방식은 [`docs/API.md`](docs/API.md)에 있습니다.
+
 개인정보 관련 문서(처리방침, 동의서, 관리대장, 접근 권한, 보호 테스트 결과, 외부 AI 처리 현황, 산출물 현행화 체크리스트)는 [`docs/privacy/`](docs/privacy/README.md)에 있습니다.
 
 - API 키, Supabase service_role 키, DB 비밀번호는 코드와 저장소에 넣지 않습니다. `.env`와 Streamlit Secrets에만 둡니다.

@@ -336,6 +336,7 @@
 
   .bottom-nav { display: none; }
 
+  .error-card .retry-btn { margin-top: 8px; padding: 6px 14px; font-size: 13px; }
   .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--primary-weak); border-top-color: var(--primary); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -766,13 +767,40 @@
   // 1. 공통 도우미
   // ==========================================================================
   /** 서버 API 호출: X-User-Id 헤더 자동 첨부, 실패 시 서버 detail 메시지로 Error */
+  /**
+   * 서버 API 호출. 실패하면 사용자에게 그대로 보여 줄 수 있는 한국어 메시지로 Error를 던진다.
+   *   err.status: HTTP 상태 (네트워크 오류·시간 초과는 0), err.kind: "http" | "timeout" | "network"
+   *   options.timeout(ms): 이 시간 안에 응답이 없으면 요청을 끊는다 (기본: 끊지 않음)
+   */
   async function api(path, options = {}) {
-    const headers = { "X-User-Id": userId, ...(options.headers || {}) };
-    const res = await fetch(path, { ...options, headers });
+    const { timeout = 0, ...opts } = options;
+    const headers = { "X-User-Id": userId, ...(opts.headers || {}) };
+    const ctrl = timeout ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeout) : null;
+    let res;
+    try {
+      res = await fetch(path, { ...opts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
+    } catch (e) {
+      const timedOut = e && e.name === "AbortError";
+      const err = new Error(timedOut ? "응답이 너무 오래 걸려요. 잠시 후 다시 시도해 주세요."
+        : navigator.onLine === false ? "인터넷 연결이 끊겼어요. 연결을 확인한 뒤 다시 시도해 주세요."
+        : "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");
+      err.status = 0; err.kind = timedOut ? "timeout" : "network";
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     if (!res.ok) {
-      let detail = `요청 실패 (HTTP ${res.status})`;
+      // 서버가 보낸 안내(detail)가 있으면 그대로, 없으면(Render 502 화면 등) 상태별 기본 문구
+      let detail = null;
       try { const body = await res.json(); if (typeof body.detail === "string") detail = body.detail; } catch {}
-      throw new Error(detail);
+      if (!detail) {
+        detail = res.status === 429 ? "질문이 너무 많아요. 잠시 후 다시 시도해 주세요."
+          : res.status >= 500 ? "서버에 잠시 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
+          : `요청을 처리하지 못했어요 (HTTP ${res.status}).`;
+      }
+      const err = new Error(detail); err.status = res.status; err.kind = "http";
+      throw err;
     }
     return res.status === 204 ? null : res;
   }
@@ -962,6 +990,7 @@
 
   // 이어지는 질문용 최근 대화 (이 화면에서만 기억, 새로고침하거나 학교를 바꾸면 비움)
   const HISTORY_TURNS = 3;
+  const ASK_TIMEOUT_MS = 90 * 1000;   // 서버가 잠에서 깨는 시간(최대 약 1분)까지 기다린 뒤 끊는다
   const chatHistory = [];
 
   $("#ask-form").addEventListener("submit", async (e) => {
@@ -977,14 +1006,22 @@
     const askedSchool = school;
     const english = isEnglish(question);
     const bubble = el("div", { class: "msg-q" }, el("span", {}, ...(askedSchool ? [el("small", { class: "school-label" }, schoolLabel(askedSchool))] : []), question));
-    const card = el("div", { class: "card msg-a" }, el("span", { class: "spinner" }), english ? " Searching the documents…" : " 자료에서 찾는 중…");
+    // 로딩 표시: 오래 걸리면 단계별로 안내를 바꾼다 (Render 무료 서버는 잠들어 있으면 깨우는 데 1분 가까이 걸림)
+    const loadingText = el("span", { class: "loading-text" }, english ? " Searching the documents…" : " 자료에서 찾는 중…");
+    const card = el("div", { class: "card msg-a", "aria-busy": "true" }, el("span", { class: "spinner" }), loadingText);
+    const stageTimers = [
+      setTimeout(() => { loadingText.textContent = english ? " Writing the answer…" : " 답변을 정리하는 중이에요…"; }, 6000),
+      setTimeout(() => { loadingText.textContent = english ? " The server may be waking up. This can take up to a minute…"
+        : " 서버가 쉬고 있었다면 깨우는 데 1분쯤 걸려요. 조금만 기다려 주세요…"; }, 18000),
+    ];
     chat.append(bubble, card);   // 메신저처럼 새 메시지는 맨 아래에
     scrollChat();
     try {
       // 최근 대화를 함께 보내 "27년도거는?" 같은 이어지는 질문을 이해하게 한다 (서버는 저장하지 않음)
       const payload = { question, scope, history: chatHistory.slice(-HISTORY_TURNS) };
       if (askedSchool) payload.school = askedSchool;
-      const res = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+      const res = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" },
+                                          body: JSON.stringify(payload), timeout: ASK_TIMEOUT_MS });
       const data = await res.json();
       // 상담 안내·표현 안내는 맥락에 넣지 않는다
       if (data.mode !== "crisis" && data.mode !== "moderated") {
@@ -1002,10 +1039,21 @@
       }
       renderAnswer(card, data);
     } catch (err) {
-      card.replaceChildren(el("p", { class: "error" }, err.message));
+      // 오류 카드: 무엇이 잘못됐는지 + '다시 보내기' (하루 질문 제한(429)은 다시 보내도 같으므로 버튼 없음)
+      card.classList.add("error-card");
+      card.replaceChildren(el("p", { class: "error", role: "alert" }, "⚠️ " + err.message));
+      if (err.status !== 429) {
+        card.append(el("button", { type: "button", class: "btn outline retry-btn", onclick: () => {
+          bubble.remove(); card.remove();
+          q.value = question; $("#q-count").textContent = question.length;
+          $("#ask-form").requestSubmit();
+        } }, english ? "Try again" : "다시 보내기"));
+      }
       // 실패하면 질문을 다시 넣어 고쳐 보낼 수 있게 한다 (그 사이 새로 쓴 글이 있으면 그대로 둠)
       if (!q.value) { q.value = question; $("#q-count").textContent = question.length; }
     } finally {
+      stageTimers.forEach(clearTimeout);
+      card.removeAttribute("aria-busy");
       btn.disabled = false;
       q.disabled = false;
       q.focus({ preventScroll: true });
@@ -1251,7 +1299,7 @@
     const form = new FormData();
     form.append("file", file);
     try {
-      const doc = await (await api("/api/documents", { method: "POST", body: form })).json();
+      const doc = await (await api("/api/documents", { method: "POST", body: form, timeout: 120 * 1000 })).json();
       status.textContent = `✓ 완료: ${doc.filename} (${doc.pages}쪽). 이제 '내 자료' 범위로 질문할 수 있습니다.`;
       fileInput.value = ""; showPicked();
       $('[data-list="mine"]').click();   // 방금 올린 파일이 보이도록 '내 자료' 목록으로

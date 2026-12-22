@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from .config import Settings
 from .llm import ENGLISH_DIRECTIVE, GENERAL, GROUNDED, NOT_FOUND, GenerationError, Generator
 from .pdf_loader import PdfError, chunk_pages, extract_pages
+from .privacy import count_redactions, redact, redact_turns, redact_user_hits
 from .schools import SCHOOL_CONTACTS, contact_line, detect_school
 from .retriever import BM25Index, IndexedChunk, SearchHit
 from . import safety
@@ -208,37 +209,43 @@ class QAService:
         # 영어 질문: 학교 자료가 한국어라 영어 그대로는 검색되지 않는다. AI로 한국어 검색어를 만든 뒤
         # 검색하고, 답은 영어로 쓰게 지시한다. 번역에 실패하면 영어 원문으로 검색한다 (대개 '찾지 못함').
         english = is_english(question)
-        search_query, ask_text = question, question
+        # 외부 AI로 보내는 글은 개인정보(이메일·휴대전화·주민번호·학번 같은 긴 숫자)를 가린다 (privacy.py).
+        # 검색과 DB 기록은 원문으로 한다. 가린 글은 AI에게 보내는 데에만 쓴다.
+        safe_question = redact(question)
+        if safe_question != question:
+            log.info("외부 AI로 보내기 전 질문의 개인정보 %d곳을 가림", count_redactions(question, safe_question))
+        search_query, ask_text = question, safe_question
         if english:
             translate = getattr(self.generator, "translate_query", None)
             if translate:
                 try:
-                    search_query = translate(question) or question
+                    search_query = translate(safe_question) or question
                 except GenerationError as exc:
                     log.warning("영어 질문 번역 실패, 원문으로 검색: %s", exc)
-            ask_text = question + ENGLISH_DIRECTIVE.format(ko=search_query)
+            ask_text = safe_question + ENGLISH_DIRECTIVE.format(ko=redact(search_query))
 
         # 이어지는 질문("27년도거는?", "근데 아까 그거"): 앞 대화를 보고 혼자서도 뜻이 통하는 질문으로 바꿔 검색한다.
         turns = clean_history(history)
+        safe_turns = redact_turns(turns)   # 앞 대화도 AI로 보내기 전에 가린다
         rewritten = None
         if turns and not english and is_follow_up(question):
             rewrite = getattr(self.generator, "rewrite_query", None)
             if rewrite:
                 try:
-                    rewritten = rewrite(question, turns) or None
+                    rewritten = rewrite(safe_question, safe_turns) or None
                 except GenerationError as exc:
                     log.warning("이어지는 질문 재작성 실패, 앞 질문과 합쳐 검색: %s", exc)
             # AI가 없거나 실패하면 바로 앞 질문의 낱말을 함께 검색한다.
             search_query = rewritten or f"{turns[-1]['q']} {question}"
-            ask_text = question + HISTORY_DIRECTIVE.format(
-                history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in turns),
-                meaning=search_query)
+            ask_text = safe_question + HISTORY_DIRECTIVE.format(
+                history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in safe_turns),
+                meaning=redact(search_query))
             log.info("이어지는 질문 %r → 검색어 %r", question, search_query)
         elif turns:
             # 이어지는 질문이 아니어도 앞 대화를 함께 보낸다: "내가 방금 뭐라 했어?" 같은 대화 질문에 답하고,
             # "반말로 해 줘"처럼 앞에서 정한 말투를 이어 가게 한다. 검색어는 바꾸지 않는다.
             ask_text = ask_text + CONTEXT_DIRECTIVE.format(
-                history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in turns))
+                history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in safe_turns))
 
         # 질문 표현을 학교 자료의 말로 보강한다 ("학점 어디서 봐" → 성적조회)
         search_query = expand_query(search_query)
@@ -263,7 +270,7 @@ class QAService:
             doc = pick_my_document(question, my_docs)
             relevant = [SearchHit(c, 1.0, 1.0) for c in self.index.document_pages(doc.id, self.settings.summary_pages)]
             if asks_for_summary(question):
-                ask_text += f"\n(참고 자료는 사용자가 올린 '{doc.filename}' 파일입니다. 이 파일의 핵심 내용을 요약해 주세요.)"
+                ask_text += f"\n(참고 자료는 사용자가 올린 '{redact(doc.filename)}' 파일입니다. 이 파일의 핵심 내용을 요약해 주세요.)"
         if is_llm:
             relevant = self._expand_to_pages(relevant)
         # 관련 자료가 없어도 AI 생성기라면 부른다: 인사·소개·일반 질문은 프롬프트가 [일반]으로 답하고,
@@ -271,7 +278,9 @@ class QAService:
         call_without_hits = self.settings.general_chat and is_llm
         if relevant or call_without_hits:
             try:
-                generated = self.generator.generate(ask_text, relevant)
+                # 사용자가 올린 자료 조각은 개인정보를 가린 복사본을 보낸다 (학교 공식 자료는 그대로)
+                llm_hits = redact_user_hits(relevant, {d.id for d in my_docs}) if is_llm else relevant
+                generated = self.generator.generate(ask_text, llm_hits)
                 understood = getattr(generated, "understood", "") or ""
                 followups = list(getattr(generated, "followups", ()) or ())
                 # 자료가 하나도 없는데 근거형 답을 냈다면 지어낸 것이므로 버린다.
