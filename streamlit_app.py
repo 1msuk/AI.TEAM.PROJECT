@@ -331,7 +331,7 @@ def run_ask(service: QAService, user: str, question: str, scope: str, school: st
             st.session_state["result"] = result
             st.session_state["asked"] = question.strip()
             # 이어지는 질문("27년도거는?")을 이해하도록 최근 3개 대화를 기억한다. 상담·표현 안내는 빼고.
-            if result.get("mode") not in ("crisis", "moderated"):
+            if result.get("mode") not in ("crisis", "moderated", "error"):
                 history.append({"q": question.strip(), "a": (result.get("answer") or "")[:300]})
                 del history[:-3]
         if result.get("school") and result["school"] != school:

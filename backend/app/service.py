@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from .config import Settings
 from .llm import ENGLISH_DIRECTIVE, GENERAL, GROUNDED, NOT_FOUND, GenerationError, Generator
 from .pdf_loader import PdfError, chunk_pages, extract_pages
-from .privacy import count_redactions, redact, redact_turns, redact_user_hits
+from .privacy import count_redactions, mask, public_contacts, redact, redact_turns, redact_user_hits
 from .schools import SCHOOL_CONTACTS, contact_line, detect_school, strip_school_names
 from .retriever import BM25Index, IndexedChunk, SearchHit
 from . import safety
@@ -55,10 +55,15 @@ class QAService:
     generator: Generator
     _ip_counts: dict = field(default_factory=dict, init=False, repr=False)
     _ip_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    # 학교 공개 자료에 있는 전화번호·이메일 (외부 AI로 보낼 때 가리지 않는 값)
+    _public_contacts: frozenset = field(default=frozenset(), init=False, repr=False)
 
     # ---------- 색인 ----------
     def reindex(self) -> None:
-        self.index.rebuild(self.store.all_chunks())
+        chunks = self.store.all_chunks()
+        self.index.rebuild(chunks)
+        school_ids = {d.id for d in self.store.list_documents(SCHOOL_OWNER) if d.scope == "school"}
+        self._public_contacts = public_contacts(c.text for c in chunks if c.document_id in school_ids)
 
     def ingest_school_dir(self, directory: Path) -> list[str]:
         """학교 기본 자료를 폴더와 똑같이 맞춘다. 폴더가 기준이다.
@@ -168,6 +173,8 @@ class QAService:
 
         started = time.perf_counter()
         error: str | None = None
+        ai_error: dict | None = None     # 화면용 오류 정보 {code, message, retryable}
+        masked: set[str] = set()         # 외부 AI에 보내기 전에 가린 개인정보 종류
         verified: bool | None = None
         answer, found, sources, mode = "", False, [], NOT_FOUND
         understood, followups = "", []   # 화면용: AI가 이해한 질문, 이어서 물을 질문 (프롬프트 v3)
@@ -211,7 +218,8 @@ class QAService:
         english = is_english(question)
         # 외부 AI로 보내는 글은 개인정보(이메일·휴대전화·주민번호·학번 같은 긴 숫자)를 가린다 (privacy.py).
         # 검색과 DB 기록은 원문으로 한다. 가린 글은 AI에게 보내는 데에만 쓴다.
-        safe_question = redact(question)
+        keep = self._public_contacts   # 학교 공개 연락처는 가리지 않는다
+        safe_question = redact(question, keep)
         if safe_question != question:
             log.info("외부 AI로 보내기 전 질문의 개인정보 %d곳을 가림", count_redactions(question, safe_question))
         search_query, ask_text = question, safe_question
@@ -222,11 +230,11 @@ class QAService:
                     search_query = translate(safe_question) or question
                 except GenerationError as exc:
                     log.warning("영어 질문 번역 실패, 원문으로 검색: %s", exc)
-            ask_text = safe_question + ENGLISH_DIRECTIVE.format(ko=redact(search_query))
+            ask_text = safe_question + ENGLISH_DIRECTIVE.format(ko=redact(search_query, keep))
 
         # 이어지는 질문("27년도거는?", "근데 아까 그거"): 앞 대화를 보고 혼자서도 뜻이 통하는 질문으로 바꿔 검색한다.
         turns = clean_history(history)
-        safe_turns = redact_turns(turns)   # 앞 대화도 AI로 보내기 전에 가린다
+        safe_turns = redact_turns(turns, keep)   # 앞 대화도 AI로 보내기 전에 가린다
         rewritten = None
         if turns and not english and is_follow_up(question):
             rewrite = getattr(self.generator, "rewrite_query", None)
@@ -239,8 +247,8 @@ class QAService:
             search_query = rewritten or f"{turns[-1]['q']} {question}"
             ask_text = safe_question + HISTORY_DIRECTIVE.format(
                 history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in safe_turns),
-                meaning=redact(search_query))
-            log.info("이어지는 질문 %r → 검색어 %r", question, search_query)
+                meaning=redact(search_query, keep))
+            log.info("이어지는 질문을 앞 대화로 풀어 검색 (AI 재작성: %s)", bool(rewritten))   # 질문 내용은 로그에 남기지 않는다
         elif turns:
             # 이어지는 질문이 아니어도 앞 대화를 함께 보낸다: "내가 방금 뭐라 했어?" 같은 대화 질문에 답하고,
             # "반말로 해 줘"처럼 앞에서 정한 말투를 이어 가게 한다. 검색어는 바꾸지 않는다.
@@ -272,7 +280,7 @@ class QAService:
             doc = pick_my_document(question, my_docs)
             relevant = [SearchHit(c, 1.0, 1.0) for c in self.index.document_pages(doc.id, self.settings.summary_pages)]
             if asks_for_summary(question):
-                ask_text += f"\n(참고 자료는 사용자가 올린 '{redact(doc.filename)}' 파일입니다. 이 파일의 핵심 내용을 요약해 주세요.)"
+                ask_text += f"\n(참고 자료는 사용자가 올린 '{doc.filename}' 파일입니다. 이 파일의 핵심 내용을 요약해 주세요.)"
         if is_llm:
             relevant = self._expand_to_pages(relevant)
         # 관련 자료가 없어도 AI 생성기라면 부른다: 인사·소개·일반 질문은 프롬프트가 [일반]으로 답하고,
@@ -280,9 +288,10 @@ class QAService:
         call_without_hits = self.settings.general_chat and is_llm
         if relevant or call_without_hits:
             try:
-                # 사용자가 올린 자료 조각은 개인정보를 가린 복사본을 보낸다 (학교 공식 자료는 그대로)
-                llm_hits = redact_user_hits(relevant, {d.id for d in my_docs}) if is_llm else relevant
-                generated = self.generator.generate(ask_text, llm_hits)
+                ai_text, ai_hits = ask_text, relevant
+                if is_llm:   # 외부 API로 나가는 유일한 답변 요청. 여기서 개인정보를 가린다
+                    ai_text, ai_hits, masked = self._prepare_for_ai(question, ask_text, relevant, my_docs)
+                generated = self.generator.generate(ai_text, ai_hits)
                 understood = getattr(generated, "understood", "") or ""
                 followups = list(getattr(generated, "followups", ()) or ())
                 # 자료가 하나도 없는데 근거형 답을 냈다면 지어낸 것이므로 버린다.
@@ -319,12 +328,13 @@ class QAService:
                         sources = [self._source(h, answer) for h in used]
             except GenerationError as exc:
                 error = str(exc)
+                ai_error = ai_error_info(exc.code, english)
                 log.warning("답변 생성 실패: %s", exc)
 
         if error:
             mode = "error"
         if not found and mode != GENERAL:
-            answer = self._fallback_message(school, english=english, error=bool(error))
+            answer = ai_error["message"] if ai_error else self._fallback_message(school, english=english)
             sources = []
             followups = []   # 찾지 못한 질문의 추천은 또 '찾지 못함'으로 이어지기 쉬워서 보여 주지 않는다
         # 이어지는 질문은 앞 대화로 다시 쓴 질문이 더 정확하다. 원래 질문과 사실상 같으면 보여 주지 않는다.
@@ -351,7 +361,36 @@ class QAService:
             "prompt_version": self.settings.prompt_version,
             "understood": understood,   # "💡 이렇게 이해했어요" (없으면 빈 문자열)
             "followups": followups,     # 이어서 물어보기 버튼 (최대 3개)
+            "masked": sorted(masked),   # AI에 보내기 전에 가린 개인정보 종류 (값은 없음)
+            "error": ai_error,          # mode가 error일 때만 {code, message, retryable}
         }
+
+    # ---------- 외부 AI로 보내기 전 개인정보 가림 ----------
+    def _prepare_for_ai(self, question: str, ask_text: str, hits: list[SearchHit], my_docs: list[DocumentRow],
+                        ) -> tuple[str, list[SearchHit], set[str]]:
+        """AI에 보낼 질문·자료 사본과 가린 종류를 만든다. 원본 hits는 화면 근거 표시와 답변 검사에 그대로 쓴다.
+
+        내가 올린 자료가 개인 문서로 보이면(파일 이름이나 본문에 학번·이름 등이 있으면)
+        "홍길동_20231234_성적표.pdf" 같은 파일 이름을 별명으로 바꾼다.
+        """
+        keep = self._public_contacts
+        mine = {d.id: d.filename for d in my_docs}
+        _, kinds = mask(question, keep)
+        personal = {doc_id for doc_id, name in mine.items() if mask(name, keep)[1]}
+        for h in hits:
+            if h.chunk.document_id in mine:
+                found = mask(h.chunk.text, keep)[1]
+                kinds |= found
+                if found:
+                    personal.add(h.chunk.document_id)
+        alias = {doc_id: f"내가 올린 자료 {i}.pdf" for i, doc_id in enumerate(mine, start=1) if doc_id in personal}
+        text = ask_text
+        for doc_id, name in alias.items():
+            text = text.replace(mine[doc_id], name)
+        text = redact(text, keep)   # 앞 대화·검색어까지 합쳐진 최종 글을 한 번 더 확인한다
+        if kinds:
+            text += MASKED_DIRECTIVE
+        return text, redact_user_hits(hits, set(mine), keep, alias), kinds
 
     # ---------- 관리자 설정 (공지 배너, 하루 질문 제한) ----------
     LIMIT_KEYS = ("daily_question_limit", "daily_ip_limit", "daily_total_limit")
@@ -463,15 +502,11 @@ class QAService:
                 "lang": "en" if is_english(question) else "ko", "log_id": log_id, "latency_ms": latency_ms,
                 "prompt_version": self.settings.prompt_version}
 
-    def _fallback_message(self, school: str | None, *, english: bool, error: bool) -> str:
-        """찾지 못함·오류 안내. 학교를 알면 그 학교 학사 담당 부서 전화번호를 알려 준다."""
+    def _fallback_message(self, school: str | None, *, english: bool) -> str:
+        """찾지 못함 안내. 학교를 알면 그 학교 학사 담당 부서 전화번호를 알려 준다."""
         if english:
-            if error:
-                return "Something went wrong while writing the answer. Please try again in a moment."
             return ("I couldn't find this in the registered university documents. "
                     + contact_line(school, english=True))
-        if error:
-            return "답변을 만드는 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요."
         return "등록된 자료에서 관련 내용을 찾지 못했습니다. " + contact_line(
             school, fallback=self.settings.not_found_contact)
 
@@ -588,6 +623,32 @@ HISTORY_DIRECTIVE = ("\n\n(이 질문은 앞 대화에 이어지는 질문입니
                      "[앞 대화]\n{history})")
 CONTEXT_DIRECTIVE = ("\n\n(참고용 앞 대화입니다. 사용자가 앞에서 한 말을 묻거나 앞에서 말투를 정했다면 이 기록을 쓰세요. "
                      "학교 사실은 [참고 자료]로만 답하세요.\n[앞 대화]\n{history})")
+MASKED_DIRECTIVE = ("\n\n([전화번호], [숫자 가림]처럼 대괄호로 표시된 곳은 개인정보 보호를 위해 서버가 가린 값입니다. "
+                    "가린 값을 추측하거나 다시 묻지 말고 나머지 내용으로 답하세요.)")
+
+# AI 호출 실패 안내: 종류 → (다시 시도하면 될 수 있는지, 한국어, 영어). 내부 원인(HTTP 상태, 키 문제)은 로그에만 남긴다.
+_AI_ERRORS = {
+    "ai_timeout": (True, "AI 응답이 늦어져 멈췄어요. 다시 시도해 주세요.",
+                   "The AI took too long to respond. Please try again."),
+    "ai_busy": (True, "지금 AI에 질문이 몰려 답을 만들지 못했어요. 잠시 후 다시 시도해 주세요.",
+                "The AI is busy right now. Please try again in a moment."),
+    "ai_unavailable": (True, "AI 서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.",
+                       "Could not reach the AI server. Please try again in a moment."),
+    "ai_bad_response": (True, "답변을 만드는 중 문제가 생겼어요. 다시 시도해 주세요.",
+                        "Something went wrong while writing the answer. Please try again."),
+    "ai_blocked": (False, "이 질문에는 AI가 답을 만들지 않았어요. 표현을 바꿔 다시 물어봐 주세요.",
+                   "The AI could not answer this question. Please rephrase it."),
+    "ai_config": (False, "지금은 AI 답변을 쓸 수 없어요. 문제가 계속되면 운영팀에 알려 주세요.",
+                  "AI answers are unavailable right now. Please let the team know if this continues."),
+}
+
+
+def ai_error_info(code: str, english: bool = False) -> dict:
+    code = code if code in _AI_ERRORS else "ai_unavailable"
+    retryable, ko, en = _AI_ERRORS[code]
+    return {"code": code, "message": en if english else ko, "retryable": retryable}
+
+
 HISTORY_TURNS = 3          # 맥락으로 쓰는 최근 대화 수
 HISTORY_ANSWER_CHARS = 300  # 앞 답변은 앞부분만
 

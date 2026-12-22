@@ -17,14 +17,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Cookie, Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import admin as admin_auth
 from .config import ROOT_DIR, Settings, load_settings
 from .llm import build_generator
 from .retriever import BM25Index
+from .schemas import AskOut, ErrorOut
 from .schools import SCHOOL_CONTACTS
 from .service import NotFoundError, QAService, RateLimitError, UserInputError
 from .store import open_store
@@ -79,6 +82,18 @@ def client_ip(request: Request) -> str | None:
     return request.client.host if request.client else None
 
 
+# HTTP 상태 → (오류 종류, 그대로 다시 보내면 될 수 있는지)
+_HTTP_CODES = {400: ("invalid_input", False), 401: ("login_required", False), 404: ("not_found", False),
+               405: ("not_allowed", False), 422: ("invalid_input", False), 429: ("rate_limited", False),
+               503: ("unavailable", True)}
+
+
+def error_response(status: int, detail: str, headers: dict | None = None) -> JSONResponse:
+    """모든 오류를 {detail, code, retryable} 한 모양으로 돌려준다 (schemas.ErrorOut)."""
+    code, retryable = _HTTP_CODES.get(status, ("server_error", True) if status >= 500 else ("request_failed", False))
+    return JSONResponse({"detail": detail, "code": code, "retryable": retryable}, status_code=status, headers=headers)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
 
@@ -108,15 +123,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RateLimitError)
     async def _rate_limited(_: Request, exc: RateLimitError):
-        return JSONResponse({"detail": str(exc)}, status_code=429)
+        return error_response(429, str(exc))
 
     @app.exception_handler(UserInputError)
     async def _input_error(_: Request, exc: UserInputError):
-        return JSONResponse({"detail": str(exc)}, status_code=400)
+        return error_response(400, str(exc))
 
     @app.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError):
-        return JSONResponse({"detail": str(exc)}, status_code=404)
+        return error_response(404, str(exc))
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(_: Request, exc: StarletteHTTPException):
+        return error_response(exc.status_code, str(exc.detail), getattr(exc, "headers", None))
+
+    @app.exception_handler(RequestValidationError)
+    async def _bad_shape(_: Request, exc: RequestValidationError):
+        # 기본 응답은 사용자가 보낸 값(input)을 그대로 돌려주므로, 어느 항목이 틀렸는지만 알려 준다.
+        fields = sorted({".".join(str(p) for p in e["loc"][1:]) or "본문" for e in exc.errors()})
+        return error_response(422, f"요청 형식이 맞지 않아요 (확인할 항목: {', '.join(fields)}).")
+
+    @app.exception_handler(Exception)
+    async def _unexpected(_: Request, exc: Exception):
+        # 내부 오류 내용(DB 주소, 경로 등)은 화면에 보내지 않는다. 원인은 서버 로그에서 본다.
+        return error_response(500, "서버에 문제가 생겼어요. 잠시 후 다시 시도해 주세요.")
 
     # ---------- 관리자 (admin.py) ----------
     admin_users = admin_auth.parse_admin_users(settings.admin_users)
@@ -188,7 +218,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok", "chunks": len(svc.index), "generator": svc.generator.name,
                 "prompt_version": svc.settings.prompt_version, "verify_answers": svc.settings.verify_answers}
 
-    @app.post("/api/ask")
+    @app.post("/api/ask", response_model=AskOut,
+              responses={s: {"model": ErrorOut} for s in (400, 422, 429, 500)})
     def ask(body: AskIn, request: Request, user: str = Depends(user_dep), svc: QAService = Depends(service_dep)):
         return svc.ask(user, body.question, body.scope, body.school, limit=True, client_ip=client_ip(request),
                        history=[t.model_dump() for t in body.history])

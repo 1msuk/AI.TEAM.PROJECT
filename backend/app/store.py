@@ -212,7 +212,8 @@ class Store:
                " AND COALESCE(answer_mode, '') NOT IN ('crisis', 'moderated')")
         params: list = [since.astimezone(timezone.utc).isoformat(timespec="seconds")]
         if owner_id is not None:
-            sql += " AND owner_id = ?"
+            # AI 오류로 답을 못 받은 질문은 개인 횟수에서 뺀다 ('다시 시도' 때문에 횟수가 줄지 않게). 전체 한도에는 센다.
+            sql += " AND owner_id = ? AND COALESCE(answer_mode, '') <> 'error'"
             params.append(owner_id)
         return int(self._one(sql, params)[0])
 

@@ -20,7 +20,8 @@ def test_ask_returns_contract_with_page_source(client):
     assert res.status_code == 200
     body = res.json()
     assert set(body) == {"answer", "sources", "found", "mode", "school", "lang", "log_id", "latency_ms", "prompt_version",
-                         "understood", "followups"}   # v3: 이해한 질문·이어서 물어보기 (12-21)
+                         "understood", "followups",   # v3: 이해한 질문·이어서 물어보기 (12-21)
+                         "masked", "error"}           # AI 전송 전 가린 개인정보 종류, AI 오류 정보 (12-22)
     assert body["found"] is True and body["mode"] == "grounded"
     assert body["sources"][0]["file"] == "2027-1학기_수강신청_안내.pdf" and body["sources"][0]["page"] == 3
     assert "2027. 3. 4." in body["answer"] and "2027. 3. 4." in body["sources"][0]["excerpt"]

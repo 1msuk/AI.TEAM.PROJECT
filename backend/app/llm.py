@@ -70,7 +70,23 @@ GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:ge
 
 
 class GenerationError(RuntimeError):
-    """AI 호출 실패. 로그에는 원인만 남기고 키·요청 본문은 남기지 않는다."""
+    """AI 호출 실패. 로그에는 원인만 남기고 키·요청 본문은 남기지 않는다.
+
+    code: 화면 안내를 고르는 값 (schemas.AiErrorOut.code). 원문 메시지는 화면에 보내지 않는다.
+    """
+
+    def __init__(self, message: str, code: str = "ai_unavailable") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _status_code(status: int) -> str:
+    """AI 서버의 HTTP 상태 → 오류 종류."""
+    if status == 429 or status >= 500:
+        return "ai_busy"
+    if status in (400, 401, 403, 404):   # 키·모델 이름·요청 형식 문제: 사용자가 다시 눌러도 해결되지 않는다
+        return "ai_config"
+    return "ai_unavailable"
 
 
 @dataclass(frozen=True)
@@ -167,16 +183,13 @@ class AnthropicGenerator:
             "system": system,
             "messages": [{"role": "user", "content": user}],
         }
-        try:
-            resp = self._client.post(ANTHROPIC_URL, headers=self._headers, json=body)
-        except httpx.HTTPError as exc:
-            raise GenerationError(f"AI 서버 연결 실패: {type(exc).__name__}") from exc
+        resp = _post_with_retry(self._client, ANTHROPIC_URL, self._headers, body)
         if resp.status_code != 200:
-            raise GenerationError(f"AI 서버 오류: HTTP {resp.status_code}")
+            raise GenerationError(f"AI 서버 오류: HTTP {resp.status_code}", _status_code(resp.status_code))
         try:
             return "".join(b.get("text", "") for b in resp.json().get("content", []) if b.get("type") == "text").strip()
         except ValueError as exc:
-            raise GenerationError("AI 응답을 해석할 수 없습니다.") from exc
+            raise GenerationError("AI 응답을 해석할 수 없습니다.", "ai_bad_response") from exc
 
 
 class GeminiGenerator:
@@ -219,25 +232,26 @@ class GeminiGenerator:
         }
         resp = _post_with_retry(self._client, GEMINI_URL.format(model=self.model), self._headers, body)
         if resp.status_code != 200:
-            raise GenerationError(f"AI 서버 오류: HTTP {resp.status_code}{_gemini_error_hint(resp)}")
+            raise GenerationError(f"AI 서버 오류: HTTP {resp.status_code}{_gemini_error_hint(resp)}",
+                                  _status_code(resp.status_code))
         try:
             data = resp.json()
         except ValueError as exc:
-            raise GenerationError("AI 응답을 해석할 수 없습니다.") from exc
+            raise GenerationError("AI 응답을 해석할 수 없습니다.", "ai_bad_response") from exc
         candidates = data.get("candidates") or []
         if not candidates:  # 안전 필터 등으로 답이 막힌 경우
             reason = (data.get("promptFeedback") or {}).get("blockReason", "빈 응답")
-            raise GenerationError(f"AI가 답을 만들지 않았습니다: {reason}")
+            raise GenerationError(f"AI가 답을 만들지 않았습니다: {reason}", "ai_blocked")
         parts = (candidates[0].get("content") or {}).get("parts") or []
         # thought=True 인 부분은 모델의 생각 요약이라 답변에서 뺀다.
         text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
         finish = candidates[0].get("finishReason", "")
         if not text:
             # 빈 답을 '찾지 못함'으로 숨기지 않고 오류로 남겨 원인을 알 수 있게 한다.
-            raise GenerationError(f"AI가 빈 답을 보냈습니다 (finishReason={finish or '없음'})")
+            raise GenerationError(f"AI가 빈 답을 보냈습니다 (finishReason={finish or '없음'})", "ai_bad_response")
         usage = data.get("usageMetadata") or {}
-        log.info("Gemini 응답: finishReason=%s, 글자 수=%d, 생각 토큰=%s, 답변 토큰=%s, 시작=%r", finish, len(text),
-                 usage.get("thoughtsTokenCount", 0), usage.get("candidatesTokenCount", "?"), text[:12])
+        log.info("Gemini 응답: finishReason=%s, 글자 수=%d, 생각 토큰=%s, 답변 토큰=%s", finish, len(text),
+                 usage.get("thoughtsTokenCount", 0), usage.get("candidatesTokenCount", "?"))
         return text
 
 
@@ -251,6 +265,9 @@ def _post_with_retry(client, url: str, headers: dict, body: dict, waits: tuple[f
     for attempt in range(len(waits) + 1):
         try:
             resp = client.post(url, headers=headers, json=body)
+        except httpx.TimeoutException as exc:
+            # 이미 제한 시간(LLM_TIMEOUT_S)만큼 기다렸다. 더 기다리게 하지 않고 화면의 '다시 시도'에 맡긴다.
+            raise GenerationError(f"AI 서버 응답 시간 초과: {type(exc).__name__}", "ai_timeout") from exc
         except httpx.HTTPError as exc:
             if attempt < len(waits):
                 log.warning("AI 서버 연결 실패, %.1f초 뒤 다시 시도: %s", waits[attempt], type(exc).__name__)

@@ -31,7 +31,7 @@ jobs:
       - name: 키·.env 커밋 여부 검사
         run: |
           if git ls-files | grep -E '(^|/)\.env$'; then echo ".env 파일이 커밋되었습니다"; exit 1; fi
-          if git grep -nE 'sk-ant-[A-Za-z0-9_-]{20,}|service_role[^_]{0,5}[:=]\s*["'"'"']?ey' -- ':!*.md' ':!.github/*'; then
+          if git grep -nE 'sk-ant-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}|service_role[^_]{0,5}[:=]\s*["'"'"']?ey' -- ':!*.md' ':!.github/*'; then
             echo "API 키로 보이는 값이 있습니다"; exit 1; fi
       - name: 테스트 (단위·API·평가 기준선 회귀)
         run: pytest

@@ -336,9 +336,24 @@
 
   .bottom-nav { display: none; }
 
-  .error-card .retry-btn { margin-top: 8px; padding: 6px 14px; font-size: 13px; }
   .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--primary-weak); border-top-color: var(--primary); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; }
   @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 답변을 기다리는 동안: 단계 문구 + 지난 시간 + 취소, 아래는 답변 자리 표시 */
+  .loading { min-width: min(320px, 70vw); }
+  .loading-row { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .loading-row .elapsed { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .loading-row .btn.ghost { min-height: 30px; padding: 0 10px; font-size: 12px; }
+  .loading-row .spinner, .loading-row .elapsed, .loading-row .btn { flex-shrink: 0; white-space: nowrap; }
+  .skeleton { height: 10px; border-radius: 6px; margin-top: 10px; background: var(--line); animation: pulse 1.4s ease-in-out infinite; }
+  .skeleton.short { width: 60%; }
+  @keyframes pulse { 50% { opacity: .45; } }
+  .ask-error p { margin: 0; font-size: 14px; line-height: 1.6; color: var(--text); }
+  .ask-error .btn { margin-top: 10px; }
+  .masked-note { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .privacy-hint { font-size: 11px; color: var(--muted); margin-right: auto; text-align: left; }
+  .counter { display: flex; gap: 12px; justify-content: flex-end; }
+  @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } .spinner { animation-duration: 2.4s; } }
 
   /* ---------- 태블릿·모바일 ---------- */
   @media (max-width: 860px) {
@@ -506,7 +521,7 @@
             <textarea id="question" maxlength="300" placeholder="예) 휴학 신청 언제까지야?" aria-label="질문"></textarea>
             <button class="btn" id="ask-btn" type="submit">질문</button>
           </form>
-          <div class="counter"><span id="q-count">0</span>/300</div>
+          <div class="counter"><span class="privacy-hint">학번·전화번호 등은 AI에 보내기 전에 가려요. 이름은 가리지 못할 수 있으니 적지 마세요.</span><span><span id="q-count">0</span>/300</span></div>
         </div>
       </div>
 
@@ -766,43 +781,40 @@
   // ==========================================================================
   // 1. 공통 도우미
   // ==========================================================================
-  /** 서버 API 호출: X-User-Id 헤더 자동 첨부, 실패 시 서버 detail 메시지로 Error */
-  /**
-   * 서버 API 호출. 실패하면 사용자에게 그대로 보여 줄 수 있는 한국어 메시지로 Error를 던진다.
-   *   err.status: HTTP 상태 (네트워크 오류·시간 초과는 0), err.kind: "http" | "timeout" | "network"
-   *   options.timeout(ms): 이 시간 안에 응답이 없으면 요청을 끊는다 (기본: 끊지 않음)
-   */
-  async function api(path, options = {}) {
-    const { timeout = 0, ...opts } = options;
-    const headers = { "X-User-Id": userId, ...(opts.headers || {}) };
-    const ctrl = timeout ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeout) : null;
-    let res;
+  const API_TIMEOUT_MS = 90 * 1000;      // 목록·피드백 등: 잠든 서버가 깨는 시간까지 기다린다
+  const ASK_TIMEOUT_MS = 90 * 1000;      // 질문: 서버가 잠에서 깨는 시간(최대 약 1분)과 AI 재시도까지 기다린 뒤 끊는다
+  const UPLOAD_TIMEOUT_MS = 120 * 1000;  // PDF 올리기
+
+  /** 화면에 보여 줄 오류. code·retryable 은 서버 오류 형식 {detail, code, retryable} 과 같다 */
+  function apiError(message, code, retryable) { return Object.assign(new Error(message), { code, retryable }); }
+
+  /** 서버 API 호출: X-User-Id 헤더 자동 첨부, 시간 제한, 실패 시 서버 detail 메시지로 Error.
+   *  options.timeout(밀리초), options.controller(취소 버튼용 AbortController)를 줄 수 있다 */
+  async function api(path, { timeout = API_TIMEOUT_MS, controller = new AbortController(), ...options } = {}) {
+    const headers = { "X-User-Id": userId, ...(options.headers || {}) };
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeout);
     try {
-      res = await fetch(path, { ...opts, headers, ...(ctrl ? { signal: ctrl.signal } : {}) });
-    } catch (e) {
-      const timedOut = e && e.name === "AbortError";
-      const err = new Error(timedOut ? "응답이 너무 오래 걸려요. 잠시 후 다시 시도해 주세요."
-        : navigator.onLine === false ? "인터넷 연결이 끊겼어요. 연결을 확인한 뒤 다시 시도해 주세요."
-        : "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.");
-      err.status = 0; err.kind = timedOut ? "timeout" : "network";
-      throw err;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
-    if (!res.ok) {
-      // 서버가 보낸 안내(detail)가 있으면 그대로, 없으면(Render 502 화면 등) 상태별 기본 문구
-      let detail = null;
-      try { const body = await res.json(); if (typeof body.detail === "string") detail = body.detail; } catch {}
-      if (!detail) {
-        detail = res.status === 429 ? "질문이 너무 많아요. 잠시 후 다시 시도해 주세요."
-          : res.status >= 500 ? "서버에 잠시 문제가 생겼어요. 잠시 후 다시 시도해 주세요."
-          : `요청을 처리하지 못했어요 (HTTP ${res.status}).`;
+      const res = await fetch(path, { ...options, headers, signal: controller.signal });
+      if (res.ok) {
+        if (res.status === 204) return null;
+        const body = await res.blob();   // 본문까지 다 받아야 끝난 것으로 본다 (받다가 끊기는 경우도 아래에서 처리)
+        return new Response(body, { status: res.status, headers: res.headers });
       }
-      const err = new Error(detail); err.status = res.status; err.kind = "http";
-      throw err;
-    }
-    return res.status === 204 ? null : res;
+      let b = {};
+      try { b = await res.json(); } catch {}
+      // 서버가 켜지는 중이면 호스팅이 JSON이 아닌 502·503·504 화면을 보낸다
+      const waking = [502, 503, 504].includes(res.status);
+      throw apiError(typeof b.detail === "string" ? b.detail
+        : waking ? "서버가 잠시 응답하지 않아요. 잠시 후 다시 시도해 주세요." : `요청을 처리하지 못했어요 (HTTP ${res.status}).`,
+        b.code || "request_failed", b.retryable ?? res.status >= 500);
+    } catch (err) {
+      if (err.code && typeof err.code === "string") throw err;
+      if (timedOut) throw apiError("응답이 너무 오래 걸려 멈췄어요. 다시 시도해 주세요.", "timeout", true);
+      if (err.name === "AbortError") throw apiError("질문을 취소했어요.", "cancelled", true);
+      throw apiError(navigator.onLine === false ? "인터넷 연결이 끊겼어요. 연결을 확인하고 다시 시도해 주세요."
+        : "서버에 연결하지 못했어요. 잠시 후 다시 시도해 주세요.", "network", true);
+    } finally { clearTimeout(timer); }
   }
 
   /** HTML 요소 생성 도우미 (innerHTML 을 쓰지 않아 XSS 를 막음) */
@@ -990,7 +1002,6 @@
 
   // 이어지는 질문용 최근 대화 (이 화면에서만 기억, 새로고침하거나 학교를 바꾸면 비움)
   const HISTORY_TURNS = 3;
-  const ASK_TIMEOUT_MS = 90 * 1000;   // 서버가 잠에서 깨는 시간(최대 약 1분)까지 기다린 뒤 끊는다
   const chatHistory = [];
 
   $("#ask-form").addEventListener("submit", async (e) => {
@@ -1006,25 +1017,20 @@
     const askedSchool = school;
     const english = isEnglish(question);
     const bubble = el("div", { class: "msg-q" }, el("span", {}, ...(askedSchool ? [el("small", { class: "school-label" }, schoolLabel(askedSchool))] : []), question));
-    // 로딩 표시: 오래 걸리면 단계별로 안내를 바꾼다 (Render 무료 서버는 잠들어 있으면 깨우는 데 1분 가까이 걸림)
-    const loadingText = el("span", { class: "loading-text" }, english ? " Searching the documents…" : " 자료에서 찾는 중…");
-    const card = el("div", { class: "card msg-a", "aria-busy": "true" }, el("span", { class: "spinner" }), loadingText);
-    const stageTimers = [
-      setTimeout(() => { loadingText.textContent = english ? " Writing the answer…" : " 답변을 정리하는 중이에요…"; }, 6000),
-      setTimeout(() => { loadingText.textContent = english ? " The server may be waking up. This can take up to a minute…"
-        : " 서버가 쉬고 있었다면 깨우는 데 1분쯤 걸려요. 조금만 기다려 주세요…"; }, 18000),
-    ];
+    const card = el("div", { class: "card msg-a" });
+    const controller = new AbortController();
+    const stopLoading = showLoading(card, english, () => controller.abort());
     chat.append(bubble, card);   // 메신저처럼 새 메시지는 맨 아래에
     scrollChat();
     try {
       // 최근 대화를 함께 보내 "27년도거는?" 같은 이어지는 질문을 이해하게 한다 (서버는 저장하지 않음)
       const payload = { question, scope, history: chatHistory.slice(-HISTORY_TURNS) };
       if (askedSchool) payload.school = askedSchool;
-      const res = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" },
-                                          body: JSON.stringify(payload), timeout: ASK_TIMEOUT_MS });
+      const res = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), timeout: ASK_TIMEOUT_MS, controller });
       const data = await res.json();
-      // 상담 안내·표현 안내는 맥락에 넣지 않는다
-      if (data.mode !== "crisis" && data.mode !== "moderated") {
+      stopLoading();
+      // 상담 안내·표현 안내·AI 오류는 맥락에 넣지 않는다
+      if (!["crisis", "moderated", "error"].includes(data.mode)) {
         chatHistory.push({ q: question, a: (data.answer || "").slice(0, 300) });
         if (chatHistory.length > HISTORY_TURNS) chatHistory.splice(0, chatHistory.length - HISTORY_TURNS);
       }
@@ -1037,29 +1043,60 @@
       } else if (data.mode === "grounded") {
         renderFaq();   // 방금 질문이 순위에 반영됐을 수 있다
       }
+      if (data.mode === "error") {   // 서버는 응답했지만 AI가 답을 만들지 못함
+        const e = data.error || { message: data.answer, code: "ai_unavailable", retryable: true };
+        throw apiError(e.message, e.code, e.retryable);
+      }
       renderAnswer(card, data);
     } catch (err) {
-      // 오류 카드: 무엇이 잘못됐는지 + '다시 보내기' (하루 질문 제한(429)은 다시 보내도 같으므로 버튼 없음)
-      card.classList.add("error-card");
-      card.replaceChildren(el("p", { class: "error", role: "alert" }, "⚠️ " + err.message));
-      if (err.status !== 429) {
-        card.append(el("button", { type: "button", class: "btn outline retry-btn", onclick: () => {
-          bubble.remove(); card.remove();
-          q.value = question; $("#q-count").textContent = question.length;
-          $("#ask-form").requestSubmit();
-        } }, english ? "Try again" : "다시 보내기"));
-      }
+      stopLoading();
+      renderAskError(card, err, english, () => { bubble.remove(); card.remove(); askFollowup(question); });
       // 실패하면 질문을 다시 넣어 고쳐 보낼 수 있게 한다 (그 사이 새로 쓴 글이 있으면 그대로 둠)
       if (!q.value) { q.value = question; $("#q-count").textContent = question.length; }
     } finally {
-      stageTimers.forEach(clearTimeout);
-      card.removeAttribute("aria-busy");
       btn.disabled = false;
       q.disabled = false;
       q.focus({ preventScroll: true });
       scrollChat();
     }
   });
+
+  /** 기다리는 화면. 단계 문구는 지난 시간에 맞춘 안내이다 (서버의 실제 진행 상황은 아님). 돌려준 함수를 부르면 멈춘다 */
+  function showLoading(card, en, onCancel) {
+    const steps = en
+      ? [[0, "Searching the documents…"], [6, "Writing the answer…"], [18, "The server may be waking up. This can take up to a minute…"]]
+      : [[0, "자료에서 찾는 중…"], [6, "답변을 정리하는 중이에요…"], [18, "서버가 쉬고 있었다면 깨우는 데 1분쯤 걸려요. 조금만 기다려 주세요…"]];
+    const text = el("span", {}, steps[0][1]);
+    const elapsed = el("span", { class: "elapsed", "aria-hidden": "true" });
+    card.classList.add("loading");
+    card.setAttribute("aria-busy", "true");
+    card.replaceChildren(
+      el("div", { class: "loading-row" }, el("span", { class: "spinner", "aria-hidden": "true" }), text, elapsed,
+        el("button", { type: "button", class: "btn ghost", onclick: onCancel }, en ? "Cancel" : "취소")),
+      el("div", { class: "skeleton", "aria-hidden": "true" }), el("div", { class: "skeleton short", "aria-hidden": "true" }));
+    const started = Date.now();
+    const timer = setInterval(() => {
+      const sec = Math.floor((Date.now() - started) / 1000);
+      elapsed.textContent = en ? `${sec}s` : `${sec}초`;
+      const now = steps.filter(([at]) => sec >= at).pop()[1];
+      if (text.textContent !== now) text.textContent = now;   // 바뀔 때만 써서 화면 낭독기가 반복해 읽지 않게 한다
+    }, 1000);
+    return () => { clearInterval(timer); card.classList.remove("loading"); card.removeAttribute("aria-busy"); };
+  }
+
+  /** 답변 실패 카드: 이유 + (다시 보내면 될 수 있을 때만) 다시 보내기 */
+  const ERROR_EN = {
+    timeout: "The response took too long. Please try again.", cancelled: "Question cancelled.",
+    network: "Could not reach the server. Please try again in a moment.",
+    rate_limited: "You have reached today's question limit. Please try again tomorrow.",
+    server_error: "The server had a problem. Please try again in a moment.",
+  };
+  function renderAskError(card, err, en, onRetry) {
+    const cancelled = err.code === "cancelled";
+    card.className = `card msg-a ask-error${cancelled ? "" : " error"}`;
+    card.replaceChildren(el("p", { role: cancelled ? "status" : "alert" }, `${cancelled ? "" : "⚠️ "}${(en && ERROR_EN[err.code]) || err.message}`),
+      ...(err.retryable === false ? [] : [el("button", { type: "button", class: "btn ghost", onclick: onRetry }, en ? "Try again" : "다시 보내기")]));
+  }
 
   /** 대화창을 맨 아래(최신 메시지)로 스크롤 */
   function scrollChat() {
@@ -1088,6 +1125,9 @@
       card.append(el("div", { class: "answer" }, data.answer));
       return;
     }
+    // 외부 AI에 보내기 전에 서버가 가린 개인정보 종류
+    if (data.masked && data.masked.length) card.append(el("div", { class: "masked-note" },
+      en ? "🔒 Personal information was hidden before the question was sent to the AI." : `🔒 ${data.masked.join("·")} 정보는 가리고 AI에 보냈어요.`));
     // AI가 질문을 어떻게 알아들었는지 (엉뚱한 답이 나왔을 때 이유를 알 수 있게)
     if (data.understood) card.append(el("div", { class: "understood" }, en ? `💡 Understood as: ${data.understood}` : `💡 이렇게 이해했어요: ${data.understood}`));
     if (general) card.append(el("span", { class: "general-badge", title: "학교 학사 자료를 찾아서 한 답변이 아닙니다." }, en ? "💬 General answer · not from school documents" : "💬 일반 답변 · 학교 자료 근거 없음"));
@@ -1299,7 +1339,7 @@
     const form = new FormData();
     form.append("file", file);
     try {
-      const doc = await (await api("/api/documents", { method: "POST", body: form, timeout: 120 * 1000 })).json();
+      const doc = await (await api("/api/documents", { method: "POST", body: form, timeout: UPLOAD_TIMEOUT_MS })).json();
       status.textContent = `✓ 완료: ${doc.filename} (${doc.pages}쪽). 이제 '내 자료' 범위로 질문할 수 있습니다.`;
       fileInput.value = ""; showPicked();
       $('[data-list="mine"]').click();   // 방금 올린 파일이 보이도록 '내 자료' 목록으로
