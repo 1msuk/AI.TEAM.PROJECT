@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from .config import Settings
 from .llm import ENGLISH_DIRECTIVE, GENERAL, GROUNDED, NOT_FOUND, GenerationError, Generator
 from .pdf_loader import PdfError, chunk_pages, extract_pages
-from .privacy import count_redactions, mask, public_contacts, redact, redact_turns, redact_user_hits
+from .privacy import count_redactions, mask, public_contacts, redact, redact_turns, redact_user_hits, strip_personal
 from .schools import SCHOOL_CONTACTS, contact_line, detect_school, strip_school_names
 from .retriever import BM25Index, IndexedChunk, SearchHit
 from . import safety
@@ -217,7 +217,7 @@ class QAService:
         # 검색하고, 답은 영어로 쓰게 지시한다. 번역에 실패하면 영어 원문으로 검색한다 (대개 '찾지 못함').
         english = is_english(question)
         # 외부 AI로 보내는 글은 개인정보(이메일·휴대전화·주민번호·학번 같은 긴 숫자)를 가린다 (privacy.py).
-        # 검색과 DB 기록은 원문으로 한다. 가린 글은 AI에게 보내는 데에만 쓴다.
+        # DB 기록은 원문으로 한다. 검색어에서는 아래에서 개인정보 부분을 뺀다 (strip_personal).
         keep = self._public_contacts   # 학교 공개 연락처는 가리지 않는다
         safe_question = redact(question, keep)
         if safe_question != question:
@@ -256,7 +256,7 @@ class QAService:
                 history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in safe_turns))
 
         # 질문 표현을 학교 자료의 말로 보강한다 ("학점 어디서 봐" → 성적조회)
-        search_query = expand_query(search_query)
+        search_query = expand_query(strip_personal(search_query, keep))
 
         top_k = self.settings.top_k_llm if is_llm else self.settings.top_k
         threshold = self.settings.min_coverage_llm if is_llm else self.settings.min_coverage
@@ -624,7 +624,7 @@ HISTORY_DIRECTIVE = ("\n\n(이 질문은 앞 대화에 이어지는 질문입니
 CONTEXT_DIRECTIVE = ("\n\n(참고용 앞 대화입니다. 사용자가 앞에서 한 말을 묻거나 앞에서 말투를 정했다면 이 기록을 쓰세요. "
                      "학교 사실은 [참고 자료]로만 답하세요.\n[앞 대화]\n{history})")
 MASKED_DIRECTIVE = ("\n\n([전화번호], [숫자 가림]처럼 대괄호로 표시된 곳은 개인정보 보호를 위해 서버가 가린 값입니다. "
-                    "가린 값을 추측하거나 다시 묻지 말고 나머지 내용으로 답하세요.)")
+                    "가린 값을 추측하거나 다시 묻거나 언급하지 말고, 나머지 질문에만 참고 자료로 답하세요.)")
 
 # AI 호출 실패 안내: 종류 → (다시 시도하면 될 수 있는지, 한국어, 영어). 내부 원인(HTTP 상태, 키 문제)은 로그에만 남긴다.
 _AI_ERRORS = {

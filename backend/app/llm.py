@@ -297,7 +297,7 @@ def _gemini_error_hint(resp: httpx.Response) -> str:
     return f" ({msg[:120]})" if msg else ""
 
 
-_CITE_RE = re.compile(r"\[(\d+)\]")
+_CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")   # [1], [4, 5] 모두 인식
 
 
 def _plain_markdown(text: str) -> str:
@@ -357,7 +357,8 @@ def _parse_body(text: str, n_hits: int) -> Generated:
         return Generated(clean, False, [], GENERAL) if clean else Generated("", False, [], NOT_FOUND)
     if not text or NOT_FOUND_TOKEN in text:
         return Generated("", False, [], NOT_FOUND)
-    cited = sorted({int(m) for m in _CITE_RE.findall(text) if 1 <= int(m) <= n_hits})
+    numbers = {int(n) for group in _CITE_RE.findall(text) for n in group.split(",")}
+    cited = sorted(n for n in numbers if 1 <= n <= n_hits)
     clean = _strip_citations(text)
     return Generated(clean, True, cited)
 

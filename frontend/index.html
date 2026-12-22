@@ -124,6 +124,9 @@
   .ask textarea:disabled { background: #f1f5f9; color: var(--muted); }
   .ask textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 4px var(--primary-weak); background: #fff; }
   .ask .btn { min-height: 52px; }
+  .ask textarea[aria-invalid="true"] { border-color: var(--bad); }
+  .ask-hint { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: var(--bad); }
+  .ask-hint:empty { display: none; }
   .counter { font-size: 11px; color: var(--muted); text-align: right; margin-top: 6px; }
 
   /* 많이 묻는 질문 목록 */
@@ -518,9 +521,10 @@
             <button class="chip" data-scope="mine">내 자료</button>
           </div>
           <form class="ask" id="ask-form">
-            <textarea id="question" maxlength="300" placeholder="예) 휴학 신청 언제까지야?" aria-label="질문"></textarea>
+            <textarea id="question" maxlength="300" placeholder="예) 휴학 신청 언제까지야?" aria-label="질문" aria-describedby="ask-hint"></textarea>
             <button class="btn" id="ask-btn" type="submit">질문</button>
           </form>
+          <p class="ask-hint" id="ask-hint" role="alert"></p>
           <div class="counter"><span class="privacy-hint">학번·전화번호 등은 AI에 보내기 전에 가려요. 이름은 가리지 못할 수 있으니 적지 마세요.</span><span><span id="q-count">0</span>/300</span></div>
         </div>
       </div>
@@ -888,7 +892,12 @@
   // 3. 질문하기
   // ==========================================================================
   const q = $("#question");
-  q.addEventListener("input", () => { $("#q-count").textContent = q.value.length; });
+  /** 빈 질문 안내. 문구가 없으면 지운다 */
+  function showAskHint(text = "") {
+    $("#ask-hint").textContent = text;
+    if (text) q.setAttribute("aria-invalid", "true"); else q.removeAttribute("aria-invalid");
+  }
+  q.addEventListener("input", () => { $("#q-count").textContent = q.value.length; showAskHint(); });
   q.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("#ask-form").requestSubmit(); }   // isComposing: 한글 조합 중 Enter 중복 전송 방지
   });
@@ -1007,7 +1016,12 @@
   $("#ask-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const question = q.value.trim();
-    if (!question) { q.focus(); return; }
+    if (!question) {   // 빈칸이나 공백만 보내면 서버에 보내지 않고 바로 알려 준다
+      showAskHint("질문을 입력해 주세요. 예) 휴학 신청 언제까지야?");
+      q.focus();
+      return;
+    }
+    showAskHint();
     const btn = $("#ask-btn");
     btn.disabled = true;
     // 메신저처럼 보내자마자 입력창을 비운다. 답을 기다리는 동안은 입력을 잠가 중복 전송을 막는다.
