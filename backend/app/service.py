@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from .config import Settings
 from .llm import ENGLISH_DIRECTIVE, GENERAL, GROUNDED, NOT_FOUND, GenerationError, Generator
 from .pdf_loader import PdfError, chunk_pages, extract_pages
-from .privacy import count_redactions, mask, public_contacts, redact, redact_turns, redact_user_hits
+from .privacy import count_redactions, mask, public_contacts, redact, redact_turns, redact_user_hits, strip_personal
 from .schools import SCHOOL_CONTACTS, contact_line, detect_school, strip_school_names
 from .retriever import BM25Index, IndexedChunk, SearchHit
 from . import safety
@@ -217,7 +217,7 @@ class QAService:
         # 검색하고, 답은 영어로 쓰게 지시한다. 번역에 실패하면 영어 원문으로 검색한다 (대개 '찾지 못함').
         english = is_english(question)
         # 외부 AI로 보내는 글은 개인정보(이메일·휴대전화·주민번호·학번 같은 긴 숫자)를 가린다 (privacy.py).
-        # 검색과 DB 기록은 원문으로 한다. 가린 글은 AI에게 보내는 데에만 쓴다.
+        # DB 기록은 원문으로 한다. 검색어에서는 아래에서 개인정보 부분을 뺀다 (strip_personal).
         keep = self._public_contacts   # 학교 공개 연락처는 가리지 않는다
         safe_question = redact(question, keep)
         if safe_question != question:
@@ -256,14 +256,17 @@ class QAService:
                 history="\n".join(f"사용자: {t['q']}" + (f"\n도우미: {t['a']}" if t.get("a") else "") for t in safe_turns))
 
         # 질문 표현을 학교 자료의 말로 보강한다 ("학점 어디서 봐" → 성적조회)
-        search_query = expand_query(search_query)
+        search_query = expand_query(strip_personal(search_query, keep))
 
         top_k = self.settings.top_k_llm if is_llm else self.settings.top_k
         threshold = self.settings.min_coverage_llm if is_llm else self.settings.min_coverage
         allowed = self._allowed_documents(owner_id, scope, school)
         # 학교가 정해졌으면 검색 범위가 그 학교 자료뿐이므로, 검색어에서 학교 이름을 빼고 핵심 낱말로 순위를 매긴다
         search_terms = strip_school_names(search_query, school)
-        hits = self.index.search(search_terms, allowed, top_k)
+        # AI에는 쪽 단위로 넘기므로(_expand_to_pages) 같은 쪽 조각이 자리를 겹쳐 차지하지 않게, 서로 다른 쪽 top_k개를 고른다
+        hits = self.index.search(search_terms, allowed, top_k * 3 if is_llm else top_k)
+        if is_llm:
+            hits = distinct_pages(hits, top_k)
         # 내 자료가 있으면 전체 범위에서도 내 자료 조각에 자리를 남겨 둔다.
         # 학교 자료가 훨씬 많아서 "전과" 같은 질문이 학교 자료에만 밀려 내 자료가 빠지던 문제를 막는다.
         if scope == "all" and my_docs:
@@ -624,7 +627,7 @@ HISTORY_DIRECTIVE = ("\n\n(이 질문은 앞 대화에 이어지는 질문입니
 CONTEXT_DIRECTIVE = ("\n\n(참고용 앞 대화입니다. 사용자가 앞에서 한 말을 묻거나 앞에서 말투를 정했다면 이 기록을 쓰세요. "
                      "학교 사실은 [참고 자료]로만 답하세요.\n[앞 대화]\n{history})")
 MASKED_DIRECTIVE = ("\n\n([전화번호], [숫자 가림]처럼 대괄호로 표시된 곳은 개인정보 보호를 위해 서버가 가린 값입니다. "
-                    "가린 값을 추측하거나 다시 묻지 말고 나머지 내용으로 답하세요.)")
+                    "가린 값을 추측하거나 다시 묻거나 언급하지 말고, 나머지 질문에만 참고 자료로 답하세요.)")
 
 # AI 호출 실패 안내: 종류 → (다시 시도하면 될 수 있는지, 한국어, 영어). 내부 원인(HTTP 상태, 키 문제)은 로그에만 남긴다.
 _AI_ERRORS = {
@@ -717,6 +720,14 @@ def general_fact_numbers(answer: str, question: str) -> set[str]:
     """일반 대화 답변 속 학사 숫자 중 질문에 없는 것. 비어 있으면 통과."""
     asked = {_norm_number(n) for n in numbers_in(question)}
     return {n for n in _FACT_NUMBER_RE.findall(answer) if _norm_number(n) not in asked}
+
+
+def distinct_pages(hits: list[SearchHit], limit: int) -> list[SearchHit]:
+    """검색 순위를 지키면서 서로 다른 쪽의 조각만 limit개 남긴다."""
+    best: dict[tuple[str, int], SearchHit] = {}
+    for h in hits:
+        best.setdefault((h.chunk.document_id, h.chunk.page), h)
+    return list(best.values())[:limit]
 
 
 def sources_by_overlap(answer: str, hits: list[SearchHit], min_ratio: float = 0.5, limit: int = 2) -> list[SearchHit]:

@@ -6,7 +6,8 @@
 가리지 않는 것: 학교 공식 자료 (학사팀 전화번호 같은 공개 연락처가 답에 필요함)
 
 DB의 질문 기록(chat_logs)은 원문 그대로 둔다. 서버 밖으로 나가지 않고, 대시보드에서는 따로 가려서 보여 준다.
-검색도 원문으로 한다 (가린 글로 검색하면 결과가 나빠짐). 가리는 것은 '밖으로 나가는 글'뿐이다.
+검색어에서는 개인정보와 그 이름표("내 전화번호는 …이야")를 뺀다 (strip_personal). 남겨 두면 '전화번호'가 학사문의처
+자료와 맞아 정작 물어본 자료가 상위 결과에서 밀려난다 (12-22 교차 검증).
 
 한계: "옆자리 민수가 휴학했대"처럼 문장에 섞인 이름은 알아내지 못한다. "성명 홍길동"처럼 이름표가 붙은 것만 가린다.
 그래서 화면에도 이름을 적지 말라고 안내한다.
@@ -85,6 +86,21 @@ def mask(text: str | None, keep: frozenset[str] | None = None) -> tuple[str, set
 def redact(text: str | None, keep: frozenset[str] | None = None) -> str:
     """개인정보로 보이는 부분을 [이메일]·[전화번호]처럼 바꾼 글을 돌려준다."""
     return mask(text, keep)[0]
+
+
+_ANY_TOKEN = "|".join(re.escape(_token(kind)) for kind in dict.fromkeys(kind for kind, _, _ in _RULES))
+# "내 전화번호는 [전화번호]이야." 처럼 자기 정보를 알리는 부분 (앞의 이름표와 뒤의 어미까지)
+_SELF_INFO_RE = re.compile(
+    r"(?:(?:내|제|저의|나의)\s*)?(?:(?:휴대)?전화\s*번호|휴대폰(?:\s*번호)?|연락처|학번|이메일|주민번호|계좌번호|생년월일|이름|주소)?"
+    rf"\s*(?:은|는|이|가)?\s*[:：]?\s*(?:{_ANY_TOKEN})\s*(?:입니다|이에요|예요|이야|야|이고|인데)?[.,!]?")
+
+
+def strip_personal(text: str, keep: frozenset[str] | None = None) -> str:
+    """검색어에서 개인정보와 그 이름표를 뺀다. 개인정보가 없거나 빼고 남는 말이 없으면 원문 그대로."""
+    masked, kinds = mask(text, keep)
+    if not kinds:
+        return text
+    return re.sub(r"\s{2,}", " ", _SELF_INFO_RE.sub(" ", masked)).strip() or text
 
 
 def count_redactions(original: str | None, redacted: str) -> int:
