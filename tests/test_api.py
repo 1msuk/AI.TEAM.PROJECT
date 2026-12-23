@@ -150,3 +150,9 @@ def test_page_shows_ai_answer_disclaimer(client):
     """화면 맨 아래 안내에 AI 답변 고지 문구가 들어 있어야 한다 (12-23 요구사항)."""
     page = client.get("/").text
     assert "AI가 만든 답변이며 틀릴 수 있습니다." in page
+
+
+def test_health_accepts_head_for_uptime_monitors(client):
+    """UptimeRobot은 HEAD로 확인한다. 405가 나면 사이트가 정상이어도 '다운'으로 표시된다 (12-23)."""
+    assert client.head("/api/health").status_code == 200
+    assert client.get("/api/health").json()["status"] == "ok"

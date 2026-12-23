@@ -213,7 +213,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         n = svc.notice()
         return n if n["enabled"] else {"enabled": False}
 
-    @app.get("/api/health")
+    # 외부 상태 감시(UptimeRobot 등)는 HEAD로 확인하므로 HEAD도 받는다. GET만 받으면 405로 "다운" 판정됨 (12-23)
+    @app.api_route("/api/health", methods=["GET", "HEAD"])
     def health(svc: QAService = Depends(service_dep)):
         return {"status": "ok", "chunks": len(svc.index), "generator": svc.generator.name,
                 "prompt_version": svc.settings.prompt_version, "verify_answers": svc.settings.verify_answers}
