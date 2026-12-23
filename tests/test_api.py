@@ -106,3 +106,15 @@ def test_stats_aggregates_without_raw_questions(staff):
     assert stats["questions"] == 2 and stats["found_rate"] == 0.5
     assert stats["by_prompt_version"][0]["prompt_version"] == "v1"
     assert "중간고사" not in str(stats)
+
+
+def test_mascot_images_used_by_page_exist(client):
+    """화면이 부르는 캐릭터 그림이 모두 서버에서 열린다 (파일 이름이 바뀌어 깨진 그림이 나오는 것을 막는다)."""
+    import re
+    page = client.get("/").text
+    paths = set(re.findall(r"/static/images/[\w-]+\.svg", page))
+    paths |= {f"/static/images/haktok-{n}.svg" for n in re.findall(r'mascot\("(\w+)"', page)}
+    assert len(paths) >= 4
+    for path in paths:
+        res = client.get(path)
+        assert res.status_code == 200 and res.headers["content-type"].startswith("image/svg")

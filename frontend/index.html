@@ -27,6 +27,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>학사톡</title>
+<link rel="icon" type="image/svg+xml" href="/static/images/favicon.svg">
 <!-- Pretendard 글꼴 (불러오지 못하면 시스템 글꼴로 표시) -->
 <script>
   // 다크 모드: 저장된 선택 → 없으면 기기 설정. 화면이 그려지기 전에 적용해 깜빡임을 막는다.
@@ -90,6 +91,18 @@
   .br-mobile { display: none; }   /* 넓은 화면에서는 제목을 한 줄로 */
   .hero p { margin: 0; max-width: 720px; color: var(--muted); font-size: 14px; line-height: 1.65; word-break: keep-all; }
   .hero-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+
+  /* 홍보 캐릭터 학톡이 (frontend/images). 장식이므로 alt는 비우고, 크기를 미리 정해 화면이 밀리지 않게 한다 */
+  .hero.has-mascot { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+  .hero.has-mascot > div { min-width: 0; }
+  .hero-mascot { flex-shrink: 0; width: 145px; height: 170px; margin: -8px 12px -8px 0; }
+  .empty-mascot { display: block; width: 94px; height: 110px; margin: 0 auto 10px; }
+  .loading-mascot { flex-shrink: 0; width: 41px; height: 48px; }
+  .nf-row { display: flex; align-items: flex-start; gap: 12px; }
+  .nf-row img { flex-shrink: 0; width: 61px; height: 72px; }
+  .nf-row .answer { min-width: 0; flex: 1; }
+  /* 다크 모드: 검은 목·다리가 배경에 묻히지 않게 밝은 테두리를 두른다 */
+  html[data-theme="dark"] .mascot { filter: drop-shadow(0 0 1px #cbd5e1) drop-shadow(0 0 1px #cbd5e1); }
 
   /* 질문하기 탭 2단 배치 (PC) — 왼쪽: 질문·답변 / 오른쪽: 많이 묻는 질문·TIP */
   .ask-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 20px; align-items: start; }
@@ -371,6 +384,10 @@
     .hero { padding: 20px 18px; border-radius: 18px; }
     .br-mobile { display: inline; }
     .hero-actions .btn { flex: 1; }
+    .hero.has-mascot { display: block; }
+    .hero-mascot { position: absolute; top: 12px; right: 16px; width: 53px; height: 62px; margin: 0; }
+    .loading-row .spinner { display: none; }   /* 좁은 화면: 학톡이가 대신 표시 */
+    .hero.has-mascot h2 { padding-right: 60px; }
     footer { padding-bottom: 72px; }
     .bottom-nav { display: flex; position: fixed; bottom: 0; left: 0; right: 0; z-index: 10; background: rgba(255,255,255,.95); backdrop-filter: blur(10px); border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); }
     .bottom-nav button { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 9px 0 10px; border: 0; background: none; font-size: 11px; font-weight: 600; color: var(--muted); cursor: pointer; }
@@ -482,7 +499,8 @@
        ========================================================================== -->
   <section id="tab-ask" class="tab active">
     <!-- 히어로 -->
-    <div class="hero">
+    <div class="hero has-mascot">
+      <div>
       <h2>헷갈리는 학사 정보,<br class="br-mobile"> <em>자료에서 바로</em> 찾기.</h2>
       <p>수강 정정, 휴학, 장학금처럼 자주 묻는 내용을 학교 자료와 내가 올린 PDF 안에서만 찾아 답해요.<br>근거 카드를 누르면 원문의 해당 쪽이 열려요.</p>
       <div class="hero-actions">
@@ -495,6 +513,8 @@
           내 PDF 올리기
         </button>
       </div>
+      </div>
+      <img class="mascot hero-mascot" src="/static/images/haktok-main.svg" width="145" height="170" alt="">
     </div>
 
     <div class="ask-layout">
@@ -504,8 +524,8 @@
         <!-- 질문·답변이 쌓이는 곳 (최신이 맨 아래, 자동으로 아래로 스크롤). 비어 있으면 안내 표시 -->
         <div id="chat" class="chat-log" aria-live="polite">
           <div class="empty" id="chat-empty">
-            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            <div>아직 질문이 없어요. 아래 입력창에 질문하거나 자주 묻는 질문을 눌러 시작해 보세요.</div>
+            <img class="mascot empty-mascot" src="/static/images/haktok-search.svg" width="94" height="110" alt="">
+            <div>안녕하세요, 학톡이예요! 아직 질문이 없어요. 아래 입력창에 질문하거나 자주 묻는 질문을 눌러 시작해 보세요.</div>
           </div>
         </div>
         <div class="chat-input">
@@ -1075,6 +1095,11 @@
     }
   });
 
+  /** 학톡이 그림. name: main | search | call (frontend/images/haktok-*.svg). 위기 상담 안내에는 쓰지 않는다 */
+  function mascot(name, cls = "") {
+    return el("img", { class: `mascot ${cls}`, src: `/static/images/haktok-${name}.svg`, alt: "" });
+  }
+
   /** 기다리는 화면. 단계 문구는 지난 시간에 맞춘 안내이다 (서버의 실제 진행 상황은 아님). 돌려준 함수를 부르면 멈춘다 */
   function showLoading(card, en, onCancel) {
     const steps = en
@@ -1085,7 +1110,7 @@
     card.classList.add("loading");
     card.setAttribute("aria-busy", "true");
     card.replaceChildren(
-      el("div", { class: "loading-row" }, el("span", { class: "spinner", "aria-hidden": "true" }), text, elapsed,
+      el("div", { class: "loading-row" }, mascot("search", "loading-mascot"), el("span", { class: "spinner", "aria-hidden": "true" }), text, elapsed,
         el("button", { type: "button", class: "btn ghost", onclick: onCancel }, en ? "Cancel" : "취소")),
       el("div", { class: "skeleton", "aria-hidden": "true" }), el("div", { class: "skeleton short", "aria-hidden": "true" }));
     const started = Date.now();
@@ -1145,7 +1170,9 @@
     // AI가 질문을 어떻게 알아들었는지 (엉뚱한 답이 나왔을 때 이유를 알 수 있게)
     if (data.understood) card.append(el("div", { class: "understood" }, en ? `💡 Understood as: ${data.understood}` : `💡 이렇게 이해했어요: ${data.understood}`));
     if (general) card.append(el("span", { class: "general-badge", title: "학교 학사 자료를 찾아서 한 답변이 아닙니다." }, en ? "💬 General answer · not from school documents" : "💬 일반 답변 · 학교 자료 근거 없음"));
-    card.append(answerBody(data.answer, `answer${data.found || general ? "" : " notfound"}`));
+    const body = answerBody(data.answer, `answer${data.found || general ? "" : " notfound"}`);
+    // 자료에서 답을 못 찾았을 때는 전화기를 든 학톡이가 문의처를 안내한다
+    card.append(data.mode === "not_found" ? el("div", { class: "nf-row" }, mascot("call"), body) : body);
     for (const s of data.sources) {
       card.append(el("div", { class: "source", title: "원문 열기", role: "button", tabindex: "0", onclick: () => openSource(s), onkeydown: (e) => { if (e.key === "Enter") openSource(s); } },
         el("b", {}, en ? `📄 ${s.file} · p.${s.page}` : `📄 ${s.file} · ${s.page}쪽`), el("small", {}, s.excerpt)));

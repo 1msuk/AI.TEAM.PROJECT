@@ -397,7 +397,7 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 .
 ├── streamlit_app.py   # Streamlit 화면 (예전 배포 화면)
 ├── backend/app/       # 서버 코드: 검색, 답변, 저장, 관리자
-├── frontend/          # HTML 화면 (현재 배포 화면, index.html 한 파일)
+├── frontend/          # HTML 화면 (현재 배포 화면, index.html + 캐릭터 그림 images/)
 ├── data/
 │   ├── schools/       # 실제 6개 대학 자료 (PDF) + src/ 원문 txt
 │   ├── sample_school/ # 테스트·평가용 가상 자료
@@ -681,6 +681,7 @@ API 요청·응답 JSON, 오류 코드, 화면의 로딩·오류 처리, 외부 
 | 2026-12-18 | Day 4: Supabase 운영 DB 연결(RLS), 학교 자료 폴더 동기화, 대시보드 최근 질문·답변·피드백, 내 자료 요약, 위기·욕설 안내 |
 | 2026-12-21 | Day 5: 대화 기억, 하루 질문 제한, 프롬프트 v3(이해한 질문·추천 질문·정리된 답변·말투 요청), Gemini 재시도, 관리자(공지 배너·질문 제한·기록 삭제), 대시보드 관리자 전용, DB 코드 정리(`db_common.py`) |
 | 2026-12-22 | Day 6: AI 전송 전 개인정보 가림(`privacy.py`), 질문 응답·오류 형식 고정(`schemas.py`), 로딩 단계·취소·다시 보내기 화면, API 명세(`docs/API.md`) |
+| 2026-12-23 | 홍보 캐릭터 학톡이를 화면에 추가 (첫 화면, 빈 대화, 답변 기다리는 중, 답을 못 찾았을 때, 브라우저 탭 아이콘) |
 
 
 ## 팀 조사 문서
