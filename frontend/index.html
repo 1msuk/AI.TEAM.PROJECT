@@ -184,6 +184,9 @@
   .chat-log .empty { border: 0; background: none; margin: auto 0; }
   .msg-a { align-self: flex-start; max-width: 92%; margin: 0 0 6px; border-radius: 16px 16px 16px 4px; }
   .chat-input { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+  .chat-options { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+  .chat-options .scopes { margin-bottom: 0; }
+  .chat-options .school-row { margin-bottom: 8px; }
   .empty { word-break: keep-all; text-align: center; color: var(--muted); font-size: 14px; padding: 32px 16px; border: 1.5px dashed var(--line); border-radius: var(--radius); background: #fff; }
   .empty svg { color: #cbd5e1; margin-bottom: 8px; }
   .msg-q { text-align: right; margin: 14px 0 6px; }
@@ -525,6 +528,14 @@
           </div>
         </div>
         <div class="chat-input">
+          <form class="ask" id="ask-form">
+            <textarea id="question" maxlength="300" placeholder="예) 휴학 신청 언제까지야?" aria-label="질문" aria-describedby="ask-hint"></textarea>
+            <button class="btn" id="ask-btn" type="submit">질문</button>
+          </form>
+          <p class="ask-hint" id="ask-hint" role="alert"></p>
+          <div class="counter"><span class="privacy-hint">학번·전화번호 등은 AI에 보내기 전에 가려요. 이름은 가리지 못할 수 있으니 적지 마세요.</span><span><span id="q-count">0</span>/300</span></div>
+          <!-- 학교·자료 범위는 한 번 정하면 잘 바꾸지 않으므로 입력창 아래에 둔다 (12-23 사용성 평가 피드백) -->
+          <div class="chat-options">
           <!-- 자료 범위 선택. data-scope 값이 그대로 서버의 scope 파라미터로 전송됨 -->
           <!-- 학교 선택. 값(파일명 앞부분, 예: 계명대)이 서버의 school 파라미터로 전송됨. 목록은 /api/schools 에서 받아 채움 -->
           <div class="school-row" id="school-row" hidden>
@@ -536,12 +547,7 @@
             <button class="chip" data-scope="school">학교 자료</button>
             <button class="chip" data-scope="mine">내 자료</button>
           </div>
-          <form class="ask" id="ask-form">
-            <textarea id="question" maxlength="300" placeholder="예) 휴학 신청 언제까지야?" aria-label="질문" aria-describedby="ask-hint"></textarea>
-            <button class="btn" id="ask-btn" type="submit">질문</button>
-          </form>
-          <p class="ask-hint" id="ask-hint" role="alert"></p>
-          <div class="counter"><span class="privacy-hint">학번·전화번호 등은 AI에 보내기 전에 가려요. 이름은 가리지 못할 수 있으니 적지 마세요.</span><span><span id="q-count">0</span>/300</span></div>
+          </div>
         </div>
       </div>
 
@@ -563,7 +569,7 @@
         <div class="tip">
           <b>💡 TIP</b>
           <h3 id="tip-title">학교와 범위를 먼저 골라 보세요</h3>
-          <p id="tip-body">입력창 위에서 학교를 고르면 그 학교 자료만 찾아요. 강의계획서 같은 PDF를 올린 뒤 범위를 '내 자료'로 고르면 그 파일 안에서만 답해요.</p>
+          <p id="tip-body">입력창 아래에서 학교를 고르면 그 학교 자료만 찾아요. 강의계획서 같은 PDF를 올린 뒤 범위를 '내 자료'로 고르면 그 파일 안에서만 답해요.</p>
         </div>
 
         <p class="disclaimer">답변은 올라온 자료를 기준으로 만들어집니다. 등록금 납부, 신청 마감처럼 중요한 일정은 학교 공지에서 한 번 더 확인하세요.</p>
@@ -889,7 +895,7 @@
     let title, body;
     if (!rangePicked) {
       title = "학교와 범위를 먼저 골라 보세요";
-      body = "입력창 위에서 학교를 고르면 그 학교 자료만 찾아요. 강의계획서 같은 PDF를 올린 뒤 범위를 '내 자료'로 고르면 그 파일 안에서만 답해요.";
+      body = "입력창 아래에서 학교를 고르면 그 학교 자료만 찾아요. 강의계획서 같은 PDF를 올린 뒤 범위를 '내 자료'로 고르면 그 파일 안에서만 답해요.";
     } else if (scope === "mine") {
       title = "내 PDF 안에서만 답해요";
       body = "자료 탭에서 강의계획서·공지 같은 PDF를 올린 뒤 질문하세요. '평가 비율이랑 팀플 여부만 정리해 줘'처럼 필요한 것만 콕 집어 물으면 더 정확해요.";

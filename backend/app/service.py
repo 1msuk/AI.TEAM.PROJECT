@@ -135,9 +135,18 @@ class QAService:
         if not doc or doc.owner_id not in {owner_id, SCHOOL_OWNER}:
             raise NotFoundError("자료를 찾을 수 없습니다.")
         path = self.settings.upload_dir / f"{doc.id}.pdf"
-        if not path.is_file():
+        if path.is_file():
+            return path, doc
+        # 학교 자료 원본은 저장소의 학교 자료 폴더가 기준이다. Render 디스크는 재시작·재배포 때 비워지지만
+        # DB(Supabase)에는 자료가 남아 다시 적재되지 않으므로, 업로드 폴더 사본이 없으면 폴더에서 바로 연다 (12-23 피드백).
+        if doc.owner_id == SCHOOL_OWNER and self.settings.school_data_dir:
+            folder = self.settings.school_data_dir.resolve()
+            candidate = (folder / doc.filename).resolve()
+            if candidate.parent == folder and candidate.is_file():
+                return candidate, doc
+        if doc.owner_id == SCHOOL_OWNER:
             raise NotFoundError("원본 파일이 없습니다.")
-        return path, doc
+        raise NotFoundError("서버가 다시 시작되면서 올린 PDF 원본이 지워졌어요. 내 자료에서 다시 올려 주세요.")
 
     # ---------- 질문 ----------
     def schools(self) -> list[str]:

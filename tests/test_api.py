@@ -124,3 +124,23 @@ def test_mascot_only_on_intro_screens(client):
     page = client.get("/").text
     assert 'mascot("' not in page and "haktok-call" not in page
     assert page.count('class="mascot ') == 2
+
+
+def test_school_source_opens_after_upload_folder_is_wiped(client, settings):
+    """Render 디스크는 재시작·재배포 때 비워지고 DB 자료는 남는다. 그래도 학교 자료 출처를 누르면 원본이 열려야 한다 (12-23 피드백)."""
+    import shutil
+    res = client.post("/api/ask", json={"question": "수강신청 기간 알려줘", "scope": "school"}, headers=headers(USER_A)).json()
+    assert res["found"] and res["sources"]
+    doc_id = res["sources"][0]["document_id"]
+    shutil.rmtree(settings.upload_dir, ignore_errors=True)   # 재시작으로 서버 디스크가 비워진 상황
+    file_res = client.get(f"/api/documents/{doc_id}/file", headers=headers(USER_A))
+    assert file_res.status_code == 200 and file_res.content.startswith(b"%PDF")
+
+
+def test_user_pdf_lost_after_restart_explains_reupload(client, settings, sample_pdf):
+    import shutil
+    up = client.post("/api/documents", files={"file": ("my_notes.pdf", sample_pdf, "application/pdf")}, headers=headers(USER_A))
+    doc_id = up.json()["id"]
+    shutil.rmtree(settings.upload_dir, ignore_errors=True)
+    res = client.get(f"/api/documents/{doc_id}/file", headers=headers(USER_A))
+    assert res.status_code == 404 and "다시 올려" in res.json()["detail"]
