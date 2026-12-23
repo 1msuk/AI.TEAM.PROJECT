@@ -97,10 +97,6 @@
   .hero.has-mascot > div { min-width: 0; }
   .hero-mascot { flex-shrink: 0; width: 145px; height: 170px; margin: -8px 12px -8px 0; }
   .empty-mascot { display: block; width: 94px; height: 110px; margin: 0 auto 10px; }
-  .loading-mascot { flex-shrink: 0; width: 41px; height: 48px; }
-  .nf-row { display: flex; align-items: flex-start; gap: 12px; }
-  .nf-row img { flex-shrink: 0; width: 61px; height: 72px; }
-  .nf-row .answer { min-width: 0; flex: 1; }
   /* 다크 모드: 검은 목·다리가 배경에 묻히지 않게 밝은 테두리를 두른다 */
   html[data-theme="dark"] .mascot { filter: drop-shadow(0 0 1px #cbd5e1) drop-shadow(0 0 1px #cbd5e1); }
 
@@ -1095,11 +1091,6 @@
     }
   });
 
-  /** 학톡이 그림. name: main | search | call (frontend/images/haktok-*.svg). 위기 상담 안내에는 쓰지 않는다 */
-  function mascot(name, cls = "") {
-    return el("img", { class: `mascot ${cls}`, src: `/static/images/haktok-${name}.svg`, alt: "" });
-  }
-
   /** 기다리는 화면. 단계 문구는 지난 시간에 맞춘 안내이다 (서버의 실제 진행 상황은 아님). 돌려준 함수를 부르면 멈춘다 */
   function showLoading(card, en, onCancel) {
     const steps = en
@@ -1110,7 +1101,7 @@
     card.classList.add("loading");
     card.setAttribute("aria-busy", "true");
     card.replaceChildren(
-      el("div", { class: "loading-row" }, mascot("search", "loading-mascot"), el("span", { class: "spinner", "aria-hidden": "true" }), text, elapsed,
+      el("div", { class: "loading-row" }, el("span", { class: "spinner", "aria-hidden": "true" }), text, elapsed,
         el("button", { type: "button", class: "btn ghost", onclick: onCancel }, en ? "Cancel" : "취소")),
       el("div", { class: "skeleton", "aria-hidden": "true" }), el("div", { class: "skeleton short", "aria-hidden": "true" }));
     const started = Date.now();
@@ -1171,8 +1162,7 @@
     if (data.understood) card.append(el("div", { class: "understood" }, en ? `💡 Understood as: ${data.understood}` : `💡 이렇게 이해했어요: ${data.understood}`));
     if (general) card.append(el("span", { class: "general-badge", title: "학교 학사 자료를 찾아서 한 답변이 아닙니다." }, en ? "💬 General answer · not from school documents" : "💬 일반 답변 · 학교 자료 근거 없음"));
     const body = answerBody(data.answer, `answer${data.found || general ? "" : " notfound"}`);
-    // 자료에서 답을 못 찾았을 때는 전화기를 든 학톡이가 문의처를 안내한다
-    card.append(data.mode === "not_found" ? el("div", { class: "nf-row" }, mascot("call"), body) : body);
+    card.append(body);
     for (const s of data.sources) {
       card.append(el("div", { class: "source", title: "원문 열기", role: "button", tabindex: "0", onclick: () => openSource(s), onkeydown: (e) => { if (e.key === "Enter") openSource(s); } },
         el("b", {}, en ? `📄 ${s.file} · p.${s.page}` : `📄 ${s.file} · ${s.page}쪽`), el("small", {}, s.excerpt)));

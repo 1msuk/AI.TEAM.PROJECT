@@ -113,8 +113,14 @@ def test_mascot_images_used_by_page_exist(client):
     import re
     page = client.get("/").text
     paths = set(re.findall(r"/static/images/[\w-]+\.svg", page))
-    paths |= {f"/static/images/haktok-{n}.svg" for n in re.findall(r'mascot\("(\w+)"', page)}
-    assert len(paths) >= 4
+    assert len(paths) >= 3
     for path in paths:
         res = client.get(path)
         assert res.status_code == 200 and res.headers["content-type"].startswith("image/svg")
+
+
+def test_mascot_only_on_intro_screens(client):
+    """학톡이는 첫 화면(소개·빈 대화창)에만 나오고, 답변·로딩 카드에는 나오지 않는다."""
+    page = client.get("/").text
+    assert 'mascot("' not in page and "haktok-call" not in page
+    assert page.count('class="mascot ') == 2

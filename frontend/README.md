@@ -7,7 +7,7 @@
 | 파일 | 쉽게 말하면 |
 |---|---|
 | `index.html` | 화면 코드가 들어 있는 파일. 위쪽은 디자인(CSS), 아래쪽은 동작(JavaScript) |
-| `images/` | 홍보 캐릭터 **학톡이** 그림(SVG). `haktok-main` 첫 화면, `haktok-search` 빈 대화·답변 기다리는 중, `haktok-call` 답을 못 찾았을 때, `favicon` 브라우저 탭 |
+| `images/` | 홍보 캐릭터 **학톡이** 그림(SVG). `haktok-main` 첫 화면, `haktok-search` 빈 대화창 (답변·로딩 화면에는 넣지 않음), `favicon` 브라우저 탭 |
 
 ## 화면 구성 (아래 탭 3개)
 
