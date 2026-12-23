@@ -144,3 +144,9 @@ def test_user_pdf_lost_after_restart_explains_reupload(client, settings, sample_
     shutil.rmtree(settings.upload_dir, ignore_errors=True)
     res = client.get(f"/api/documents/{doc_id}/file", headers=headers(USER_A))
     assert res.status_code == 404 and "다시 올려" in res.json()["detail"]
+
+
+def test_page_shows_ai_answer_disclaimer(client):
+    """AI 답변 고지 문구가 답변 카드와 화면 안내에 들어 있어야 한다 (12-23 요구사항)."""
+    page = client.get("/").text
+    assert page.count("AI가 만든 답변이며 틀릴 수 있습니다.") >= 2
