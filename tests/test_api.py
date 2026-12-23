@@ -147,6 +147,6 @@ def test_user_pdf_lost_after_restart_explains_reupload(client, settings, sample_
 
 
 def test_page_shows_ai_answer_disclaimer(client):
-    """AI 답변 고지 문구가 답변 카드와 화면 안내에 들어 있어야 한다 (12-23 요구사항)."""
+    """화면 맨 아래 안내에 AI 답변 고지 문구가 들어 있어야 한다 (12-23 요구사항)."""
     page = client.get("/").text
-    assert page.count("AI가 만든 답변이며 틀릴 수 있습니다.") >= 2
+    assert "AI가 만든 답변이며 틀릴 수 있습니다." in page

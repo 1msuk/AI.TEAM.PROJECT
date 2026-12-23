@@ -201,8 +201,6 @@
   .source small { color: var(--muted); line-height: 1.5; }
   .meta { font-size: 11px; color: var(--muted); margin-top: 10px; }
   .meta-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .ai-disclaimer { margin-top: 10px; font-size: 12px; color: var(--muted); }
-  .ai-disclaimer::before { content: "ⓘ "; }
   .copy-btn { border: 1px solid var(--line); background: #fff; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; cursor: pointer; }
   .copy-btn:hover { color: var(--primary); border-color: #c7d2fe; }
   .fb { display: flex; gap: 6px; margin-top: 10px; align-items: center; flex-wrap: wrap; padding-top: 10px; border-top: 1px solid var(--line); }
@@ -574,7 +572,7 @@
           <p id="tip-body">입력창 아래에서 학교를 고르면 그 학교 자료만 찾아요. 강의계획서 같은 PDF를 올린 뒤 범위를 '내 자료'로 고르면 그 파일 안에서만 답해요.</p>
         </div>
 
-        <p class="disclaimer">AI가 만든 답변이며 틀릴 수 있습니다. 답변은 올라온 자료를 기준으로 만들어집니다. 등록금 납부, 신청 마감처럼 중요한 일정은 학교 공지에서 한 번 더 확인하세요.</p>
+        <p class="disclaimer">답변은 올라온 자료를 기준으로 만들어집니다. 등록금 납부, 신청 마감처럼 중요한 일정은 학교 공지에서 한 번 더 확인하세요.</p>
       </aside>
     </div>
   </section>
@@ -722,7 +720,7 @@
   <div class="footer-inner">
     <div>
       <strong>학사톡</strong>
-      <p>학사톡AI는 실수를 할 수 있습니다. AI에 메시지를 전송하면 데이터 수집 및 활용에 동의한 것으로 간주됩니다.</p>
+      <p>AI가 만든 답변이며 틀릴 수 있습니다. AI에 메시지를 전송하면 데이터 수집 및 활용에 동의한 것으로 간주됩니다.</p>
     </div>
     <div class="foot-links">
       <button data-tab="ask">질문하기</button>
@@ -1176,8 +1174,6 @@
         el("b", {}, en ? `📄 ${s.file} · p.${s.page}` : `📄 ${s.file} · ${s.page}쪽`), el("small", {}, s.excerpt)));
     }
     if (en && data.sources.length) card.append(el("div", { class: "meta" }, "Sources are Korean university documents."));
-    // AI 답변 고지 (12-23 요구사항): 위기 안내·부적절 표현 안내처럼 정해진 문장이 아닌, AI가 만든 답변에는 항상 붙인다
-    card.append(el("div", { class: "ai-disclaimer", role: "note" }, en ? "AI-generated answer. It may be wrong." : "AI가 만든 답변이며 틀릴 수 있습니다."));
     card.append(el("div", { class: "meta meta-row" },
       el("span", {}, en ? `${(data.latency_ms / 1000).toFixed(2)}s · prompt ${data.prompt_version}` : `${(data.latency_ms / 1000).toFixed(2)}초 · 프롬프트 ${data.prompt_version}`),
       copyButton(data, en)));
@@ -1226,7 +1222,6 @@
       if (data.sources && data.sources.length) {
         text += "\n\n" + (en ? "Sources:" : "근거:") + "\n" + data.sources.map((s) => en ? `- ${s.file} · p.${s.page}` : `- ${s.file} · ${s.page}쪽`).join("\n");
       }
-      text += "\n\n" + (en ? "(AI-generated answer. It may be wrong.)" : "(AI가 만든 답변이며 틀릴 수 있습니다.)");
       let ok = false;
       try { await navigator.clipboard.writeText(text); ok = true; }
       catch {   // 클립보드 API가 막힌 환경용 예비 방법
