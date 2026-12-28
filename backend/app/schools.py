@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from urllib.parse import quote
 
 # 학교 키 -> 학생들이 부르는 이름들. 키 자체도 이름으로 친다.
 SCHOOL_ALIASES: dict[str, tuple[str, ...]] = {
@@ -95,38 +94,6 @@ SCHOOL_CONTACTS: dict[str, Contact] = {
     "대구대": Contact("학사지원팀(휴·복학)", "053-850-5133", "Academic Support Team (leave and return)"),
     "금오공대": Contact("교무처 학사관리팀", "054-478-7066", "Academic Management Team"),
 }
-
-
-
-# ---------------------------------------------------------------------------
-# 학교별 캠퍼스 위치 (지도 표시용)
-#   학사 부서가 있는 대표 캠퍼스 하나씩. 좌표는 WGS84 위도·경도이며, 2026-12-28에 카카오맵에서
-#   표시가 캠퍼스 안에 찍히는지 눈으로 확인했다. 건물 위치가 아니라 캠퍼스 안의 한 지점이다.
-# ---------------------------------------------------------------------------
-@dataclass(frozen=True)
-class Campus:
-    name: str    # 캠퍼스 이름
-    lat: float   # 위도
-    lng: float   # 경도
-
-
-SCHOOL_CAMPUSES: dict[str, Campus] = {
-    "대구가톨릭대": Campus("효성캠퍼스", 35.91219, 128.80775),
-    "경북대": Campus("대구캠퍼스", 35.8888, 128.6103),
-    "영남대": Campus("경산캠퍼스", 35.8329, 128.7575),
-    "계명대": Campus("성서캠퍼스", 35.8557, 128.4889),
-    "대구대": Campus("경산캠퍼스", 35.9018, 128.8489),
-    "금오공대": Campus("양호캠퍼스", 36.1457, 128.3936),
-}
-
-
-def campus_info(school: str) -> dict:
-    """지도에 필요한 캠퍼스 정보. 카카오맵 링크는 키 없이도 열린다."""
-    c = SCHOOL_CAMPUSES[school]
-    place = f"{quote(f'{SCHOOL_NAMES[school]} {c.name}')},{c.lat},{c.lng}"
-    return {"school": school, "name": SCHOOL_NAMES[school], "campus": c.name, "lat": c.lat, "lng": c.lng,
-            "map_url": f"https://map.kakao.com/link/map/{place}",
-            "directions_url": f"https://map.kakao.com/link/to/{place}"}
 
 
 def contact_line(school: str | None, *, english: bool = False, fallback: str = "") -> str:

@@ -302,18 +302,6 @@ PROMPT_VERSION = "v3"
 
 Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습니다.
 
-### 카카오맵 캠퍼스 지도
-질문 화면의 '캠퍼스 지도'에 고른 학교의 위치를 보여 줍니다. '전체 학교'를 고르면 6곳을 한 지도에 표시합니다.
-
-1. [카카오디벨로퍼스](https://developers.kakao.com)에서 앱을 만들고 **카카오맵 > 사용 설정**을 켭니다. 무료 사용량은 계정에서 처음 켠 앱 하나에만 있습니다.
-2. **JavaScript 키**의 'JavaScript SDK 도메인'에 사이트 주소를 등록합니다. (예: `https://ai-team-project-rkd5.onrender.com`, `http://localhost:8000`)
-3. Render 환경변수(로컬은 `.env`)에 `KAKAO_JS_KEY`로 JavaScript 키를 넣습니다. REST API 키나 어드민 키는 넣지 않습니다.
-
-- JavaScript 키는 브라우저가 지도를 부를 때 쓰므로 화면에 보입니다. 그래서 등록한 주소에서만 동작하게 도메인을 꼭 제한합니다.
-- 키가 없거나 지도를 못 불러와도 '카카오맵에서 보기'와 '길찾기' 링크는 그대로 나옵니다.
-- 지도 칸이 화면에 보일 때 카카오 서버에 접속하므로 접속 IP 같은 기본 접속 정보가 카카오에 전달됩니다. 질문 내용은 보내지 않습니다.
-- 좌표는 `backend/app/schools.py`의 `SCHOOL_CAMPUSES`에 있습니다. 위치만 필요하면 `GET /api/campuses`를 쓰면 됩니다.
-
 ### 프롬프트 v4: 마감 시각 같은 조건까지 답변
 `PROMPT_VERSION=v4`는 v3에 한 가지를 더합니다 (`prompts/v4.txt`). 기간이나 신청 방법을 답할 때 마감 시각, 방문 접수, 제출 서류처럼 놓치면 신청하지 못하는 조건을 함께 알려 줍니다.
 

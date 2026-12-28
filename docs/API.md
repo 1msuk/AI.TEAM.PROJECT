@@ -170,7 +170,6 @@ AI 오류일 때 (`200`)
 | 메서드·경로 | 설명 | 응답 예 |
 |---|---|---|
 | `GET /api/schools` | 학교 목록과 학사 문의처 | `{"schools": ["경북대", …], "contacts": {"경북대": {"office": "학사과", "phone": "053-…"}}}` |
-| `GET /api/campuses?school=` | 캠퍼스 위치와 카카오맵 링크. `school`을 빼면 6개 전체, 없는 학교는 404 | `{"count": 1, "items": [{"school": "계명대", "name": "계명대학교", "campus": "성서캠퍼스", "lat": 35.8557, "lng": 128.4889, "map_url": "https://map.kakao.com/link/map/…", "directions_url": "https://map.kakao.com/link/to/…"}]}` |
 | `GET /api/popular?school=&limit=5` | 많이 묻는 질문 (여러 사람이 물은 것만, 개인정보 있는 질문 제외) | `{"items": [{"question": "…", "users": 4, "tag": "휴학"}]}` |
 | `GET /api/notice` | 공지 배너 | `{"enabled": false}` 또는 `{"enabled": true, "text": "…", "level": "info", "updated_at": "…"}` |
 | `GET /api/health` | 서버 상태 | `{"status": "ok", "chunks": 379, "generator": "gemini", "prompt_version": "v3", "verify_answers": false}` |

@@ -16,7 +16,7 @@ import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Cookie, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Cookie, Depends, FastAPI, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,8 +27,8 @@ from . import admin as admin_auth
 from .config import ROOT_DIR, Settings, load_settings
 from .llm import build_generator
 from .retriever import BM25Index
-from .schemas import AskOut, CampusesOut, ErrorOut
-from .schools import SCHOOL_CAMPUSES, SCHOOL_CONTACTS, campus_info
+from .schemas import AskOut, ErrorOut
+from .schools import SCHOOL_CONTACTS
 from .service import NotFoundError, QAService, RateLimitError, UserInputError
 from .store import open_store
 
@@ -231,20 +231,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         contacts = {k: {"office": c.office, "phone": c.phone}
                     for k, c in SCHOOL_CONTACTS.items() if k in available}
         return {"schools": available, "contacts": contacts}
-
-    @app.get("/api/campuses", response_model=CampusesOut, responses={404: {"model": ErrorOut}, 422: {"model": ErrorOut}})
-    def campuses(response: Response, school: str | None = Query(None, min_length=1, max_length=40)):
-        """학교별 캠퍼스 위치 (읽기 전용, 누구나). school을 빼면 전체를 돌려준다."""
-        if school is not None and school.strip() not in SCHOOL_CAMPUSES:
-            raise NotFoundError("지원하지 않는 학교예요. school을 빼고 요청하면 전체 목록을 볼 수 있어요.")
-        keys = [school.strip()] if school is not None else list(SCHOOL_CAMPUSES)
-        response.headers["Cache-Control"] = "public, max-age=3600"
-        return {"count": len(keys), "items": [campus_info(k) for k in keys]}
-
-    @app.get("/api/map-config", include_in_schema=False)
-    def map_config():
-        """화면이 카카오맵을 불러올 때 쓰는 JavaScript 키. 없으면 화면은 카카오맵 링크만 보여 준다."""
-        return {"kakao_js_key": settings.kakao_js_key or None}
 
     @app.get("/api/popular")
     def popular(school: str | None = None, limit: int = 5, svc: QAService = Depends(service_dep)):
