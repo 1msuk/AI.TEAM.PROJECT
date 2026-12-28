@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.routing import Match
 
 from . import admin as admin_auth
 from .config import ROOT_DIR, Settings, load_settings
@@ -94,6 +95,24 @@ def error_response(status: int, detail: str, headers: dict | None = None) -> JSO
     return JSONResponse({"detail": detail, "code": code, "retryable": retryable}, status_code=status, headers=headers)
 
 
+def allowed_methods(app: FastAPI, request: Request) -> list[str]:
+    """이 주소에서 쓸 수 있는 요청 방식. 같은 주소에 GET·POST가 따로 등록돼 있어도 모두 모은다."""
+    methods: set[str] = set()
+    for route in app.routes:
+        if route.matches(request.scope)[0] != Match.NONE:
+            methods |= getattr(route, "methods", None) or set()
+    return sorted(methods - {"HEAD"})
+
+
+API_DESCRIPTION = """대구·경북 6개 대학의 학사 자료를 근거로 답하는 API입니다.
+
+- **인증**: 로그인은 없습니다. `X-User-Id` 헤더에 직접 만든 UUID를 넣어 주세요. 관리자 API만 로그인이 필요합니다.
+- **개인정보**: 질문은 외부 AI(Google Gemini)로 전송됩니다. 학번·전화번호 등은 가리고 보내지만, 개인정보는 입력하지 마세요.
+- **한계**: AI 답변은 틀릴 수 있습니다. 신청 마감 같은 날짜는 학교 공지에서 다시 확인하세요. 하루 질문 수 제한이 있습니다.
+- **자세한 문서**: [API 명세](https://github.com/1msuk/AI.TEAM.PROJECT/blob/main/docs/API.md)
+"""
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or load_settings()
 
@@ -110,7 +129,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         yield
         store.close()
 
-    app = FastAPI(title="학사톡", lifespan=lifespan)
+    app = FastAPI(title="학사톡", lifespan=lifespan, description=API_DESCRIPTION,
+                  contact={"name": "문의 (GitHub Issues)", "url": "https://github.com/1msuk/AI.TEAM.PROJECT/issues"})
 
     def service_dep(request: Request) -> QAService:
         return request.app.state.service
@@ -134,8 +154,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return error_response(404, str(exc))
 
     @app.exception_handler(StarletteHTTPException)
-    async def _http_error(_: Request, exc: StarletteHTTPException):
-        return error_response(exc.status_code, str(exc.detail), getattr(exc, "headers", None))
+    async def _http_error(request: Request, exc: StarletteHTTPException):
+        detail, headers = str(exc.detail), getattr(exc, "headers", None)
+        # 프레임워크가 만드는 기본 문구는 영어라, 무엇을 고치면 되는지 한국어로 바꿔 준다.
+        if exc.status_code == 405:
+            methods = ", ".join(allowed_methods(app, request))
+            detail = f"이 주소는 {request.method} 요청을 받지 않아요. 사용할 수 있는 방식: {methods}"
+            headers = {**(headers or {}), "Allow": methods}
+        elif exc.status_code == 404 and detail == "Not Found":
+            detail = "없는 주소예요. 주소를 다시 확인해 주세요."
+        return error_response(exc.status_code, detail, headers)
 
     @app.exception_handler(RequestValidationError)
     async def _bad_shape(_: Request, exc: RequestValidationError):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from conftest import USER_A, USER_B, headers
 
 
@@ -156,3 +157,20 @@ def test_health_accepts_head_for_uptime_monitors(client):
     """UptimeRobot은 HEAD로 확인한다. 405가 나면 사이트가 정상이어도 '다운'으로 표시된다 (12-23)."""
     assert client.head("/api/health").status_code == 200
     assert client.get("/api/health").json()["status"] == "ok"
+
+
+@pytest.mark.parametrize("method, path, allowed", [
+    ("GET", "/api/ask", "POST"),
+    ("PUT", "/api/documents", "GET, POST"),   # 같은 주소에 방식이 둘이면 둘 다 알려 준다
+])
+def test_wrong_method_is_explained_in_korean(client, method, path, allowed):
+    """교차 검증 T28: 405가 영어 'Method Not Allowed'로 나가던 문제 (12-28)."""
+    res = client.request(method, path)
+    assert res.status_code == 405 and res.headers["allow"] == allowed
+    assert res.json() == {"detail": f"이 주소는 {method} 요청을 받지 않아요. 사용할 수 있는 방식: {allowed}",
+                          "code": "not_allowed", "retryable": False}
+
+
+def test_unknown_path_is_explained_in_korean(client):
+    res = client.get("/api/no-such-path")
+    assert res.status_code == 404 and res.json()["detail"] == "없는 주소예요. 주소를 다시 확인해 주세요."
