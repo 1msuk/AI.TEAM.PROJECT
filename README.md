@@ -302,6 +302,9 @@ PROMPT_VERSION = "v3"
 
 Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습니다.
 
+### 프롬프트 v4: 마감 시각 같은 조건까지 답변
+`PROMPT_VERSION=v4`는 v3에 한 가지를 더합니다 (`prompts/v4.txt`). 기간이나 신청 방법을 답할 때 마감 시각, 방문 접수, 제출 서류처럼 놓치면 신청하지 못하는 조건을 함께 알려 줍니다.
+
 ### 프롬프트 v3: 이어서 물어보기와 정리된 답변 (현재 배포)
 `PROMPT_VERSION=v3`은 아래 v2 규칙을 그대로 두고 다음을 더합니다 (`prompts/v3.txt`).
 
@@ -313,7 +316,7 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 | 앞 대화 | 최근 3번의 대화를 참고로 함께 보냄. "아까 뭐라고 했지?", "반말로 해 줘"에도 답함 |
 
 ### 프롬프트 v2: 학교 질문과 일반 대화 구분
-`PROMPT_VERSION=v2`(또는 v3)이면 AI가 질문을 두 종류로 나눠 답합니다. 근거 인용 방식(`LLM_PROVIDER=none`)에서는 예전과 같습니다.
+`PROMPT_VERSION=v2`(또는 v3, v4)이면 AI가 질문을 두 종류로 나눠 답합니다. 근거 인용 방식(`LLM_PROVIDER=none`)에서는 예전과 같습니다.
 
 | 질문 종류 | 예시 | 답하는 방식 | 응답 `mode` |
 |---|---|---|---|
