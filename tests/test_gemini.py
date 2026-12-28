@@ -135,3 +135,25 @@ def test_markdown_is_turned_into_plain_text():
     assert out.text == ("복학 종류에 따라 서류가 다릅니다.\n\n• 일반 복학: 서류가 없습니다.\n"
                         "• 제대 복학: 병적증명서 중 1개.\n참고\n• 질병 복학: 진단서.")
     assert "*" not in out.text and "#" not in out.text
+
+
+@pytest.mark.parametrize("model, level, expected", [
+    ("gemini-3.5-flash-lite", "low", {"thinkingLevel": "minimal"}),
+    ("gemini-3.1-pro-preview", "low", {"thinkingLevel": "low"}),   # minimal을 지원하지 않는 모델
+    ("gemini-2.5-flash", "low", {"thinkingLevel": "low"}),          # Flash라도 확인되지 않은 모델
+    ("gemini-3.5-flash-lite", None, None),                          # 모델 기본값을 쓰도록 비워 둔 설정은 존중한다
+])
+def test_translation_uses_minimal_thinking_only_where_supported(model, level, expected):
+    """영어 질문은 AI를 두 번 부른다. 번역 호출은 생각을 최소로 줄여 빨리 끝낸다 (12-28)."""
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.read().decode()))
+        return _reply({"text": "휴학 신청 기간"})
+
+    gen = GeminiGenerator("k", model, "s", client=httpx.Client(transport=httpx.MockTransport(handler)),
+                          thinking_level=level)
+    assert gen.translate_query("When can I take a leave?") == "휴학 신청 기간"
+    gen.generate("질문", [])
+    assert bodies[0]["generationConfig"].get("thinkingConfig") == expected
+    assert bodies[1]["generationConfig"].get("thinkingConfig") == ({"thinkingLevel": level} if level else None)

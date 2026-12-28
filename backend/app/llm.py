@@ -68,6 +68,9 @@ ENGLISH_DIRECTIVE = (
 )
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
+# 생각 수준 minimal을 받는 모델 (공식 문서 확인 12-28). 지원하지 않는 모델에 보내면 400 오류가 날 수 있다.
+MINIMAL_THINKING_MODELS = {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"}
+
 
 class GenerationError(RuntimeError):
     """AI 호출 실패. 로그에는 원인만 남기고 키·요청 본문은 남기지 않는다.
@@ -208,23 +211,29 @@ class GeminiGenerator:
         self._client = client or httpx.Client(timeout=timeout_s)
 
     def generate(self, question: str, hits: list[SearchHit]) -> Generated:
-        text = self._complete(self.system_prompt, f"[참고 자료]\n{format_context(hits)}\n\n[질문]\n{question}", 2048)
+        text = self._complete(self.system_prompt, f"[참고 자료]\n{format_context(hits)}\n\n[질문]\n{question}", 2048,
+                              self.thinking_level)
         return parse_model_answer(text, len(hits))
 
     def translate_query(self, question: str) -> str:
-        """영어 질문 → 한국어 검색어 (한 줄). 생각 토큰도 한도에 들어가므로 넉넉히 둔다."""
-        return _first_line(self._complete(TRANSLATE_PROMPT, question, 512))
+        """영어 질문 → 한국어 검색어 (한 줄). 생각 토큰도 한도에 들어가므로 넉넉히 둔다.
+
+        답변 전에 한 번 더 부르는 호출이라 그만큼 느려진다. 짧은 번역이므로 생각을 최소로 줄인다.
+        minimal을 지원하는지 확인한 모델(MINIMAL_THINKING_MODELS)이 아니면 설정값을 그대로 쓴다.
+        """
+        level = "minimal" if self.thinking_level and self.model in MINIMAL_THINKING_MODELS else self.thinking_level
+        return _first_line(self._complete(TRANSLATE_PROMPT, question, 512, level))
 
     def rewrite_query(self, question: str, history: list[dict]) -> str:
         """이어지는 질문 → 혼자서도 뜻이 통하는 질문 (한 줄)."""
-        return _first_line(self._complete(REWRITE_PROMPT, format_history(history, question), 512))
+        return _first_line(self._complete(REWRITE_PROMPT, format_history(history, question), 512, self.thinking_level))
 
-    def _complete(self, system: str, user: str, max_tokens: int) -> str:
+    def _complete(self, system: str, user: str, max_tokens: int, thinking_level: str | None) -> str:
         config: dict = {"temperature": 0, "maxOutputTokens": max_tokens}
         # Gemini 3 이후 모델은 답하기 전에 '생각'을 하고, 생각 토큰도 출력 한도에 들어간다.
         # 기본값(동적)이면 느리고 답이 잘릴 수 있어 low로 줄인다. GEMINI_THINKING_LEVEL= (빈 값)이면 모델 기본값.
-        if self.thinking_level:
-            config["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
+        if thinking_level:
+            config["thinkingConfig"] = {"thinkingLevel": thinking_level}
         body = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
