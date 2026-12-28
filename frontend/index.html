@@ -164,6 +164,13 @@
   .school-note b { color: var(--text); }
   .school-note a { color: var(--primary); font-weight: 700; text-decoration: none; white-space: nowrap; }
   .school-note a:hover { text-decoration: underline; }
+  /* 캠퍼스 지도 (카카오맵) */
+  .campus-map { height: 230px; border-radius: 12px; overflow: hidden; border: 1px solid var(--line); background: var(--primary-weak); }
+  .campus-map[hidden] { display: none; }
+  .campus-name { font-size: 13px; font-weight: 700; color: var(--text); margin: 0 0 10px; }
+  .campus-links { display: flex; gap: 8px; margin-top: 10px; }
+  .campus-links a { flex: 1; min-height: 40px; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 10px; font-size: 13px; font-weight: 700; color: var(--primary); text-decoration: none; }
+  .campus-links a:hover { border-color: var(--primary); }
   .msg-q .school-label { display: block; font-size: 11px; color: rgba(255,255,255,.75); margin-bottom: 3px; }
 
   /* TIP 상자 */
@@ -565,6 +572,14 @@
           <p class="faq-note" id="faq-note"></p>
         </div>
 
+        <!-- 캠퍼스 지도: 고른 학교의 위치 (renderCampus 참고). 위치를 못 받으면 숨긴 채 둔다 -->
+        <div class="card" id="campus-card" hidden>
+          <div class="card-title">캠퍼스 지도</div>
+          <p class="campus-name" id="campus-name"></p>
+          <div class="campus-map" id="campus-map" role="region" aria-label="캠퍼스 지도" hidden></div>
+          <div class="campus-links" id="campus-links"></div>
+        </div>
+
         <!-- TIP: 학교·범위를 고르기 전/후로 내용이 바뀜 (renderTip 참고) -->
         <div class="tip">
           <b>💡 TIP</b>
@@ -778,6 +793,7 @@
     "대구가톨릭대": "대구가톨릭대학교", "계명대": "계명대학교", "대구대": "대구대학교",
     "경북대": "경북대학교", "영남대": "영남대학교", "금오공대": "금오공과대학교",
   };
+  let campuses = {};                  // 학교별 캠퍼스 위치 — /api/campuses 에서 받음
   const TAG_CLASS = { "학적": "amber", "수강": "", "일정": "violet", "장학": "green", "성적": "red", "문의": "", "기타": "" };
   const FAQ_BY_SCHOOL = {
     "대구가톨릭대": [["학적", "휴학은 최대 몇 학기까지 할 수 있어?"], ["수강", "한 학기 최대 몇 학점 신청 가능해?"],
@@ -986,7 +1002,7 @@
 
   /** 학교 선택이 바뀐 뒤 화면 전체를 맞춘다 (질문 탭의 안내·FAQ, 자료 탭의 학교별 목록) */
   function onSchoolChanged() {
-    renderFaq(); renderSchoolNote(); renderTip();
+    renderFaq(); renderSchoolNote(); renderTip(); renderCampus();
     if (listMode === "school") { browseSchool = school || browseSchool; loadDocs(); }
   }
 
@@ -1026,7 +1042,77 @@
     browseSchool = school || schools[0];
     renderFaq(); renderSchoolNote(); renderTip();
   }
-  loadSchools();
+  loadSchools().finally(loadCampuses);
+
+  // --------------------------------------------------------------------------
+  // 캠퍼스 지도 (카카오맵). 지도 칸이 화면에 보일 때 한 번만 불러와 무료 사용량을 아낀다.
+  // 키가 없거나 지도를 못 불러오면 지도 칸을 숨기고, 카카오맵으로 가는 링크만 남긴다.
+  // --------------------------------------------------------------------------
+  let kakaoMap = null, kakaoMarkers = [], campusSeen = false;
+
+  async function loadCampuses() {
+    try {
+      const { items } = await (await api("/api/campuses")).json();
+      campuses = Object.fromEntries(items.map((c) => [c.school, c]));
+    } catch { return; }   // 위치를 못 받으면 지도 카드를 숨긴 채 둔다
+    $("#campus-card").hidden = false;
+    renderCampus();
+    const start = () => { if (!campusSeen) { campusSeen = true; startKakaoMap(); } };
+    if (!("IntersectionObserver" in window)) return start();
+    const io = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) { io.disconnect(); start(); } });
+    io.observe($("#campus-card"));
+  }
+
+  /** 카카오맵 스크립트를 불러온다. 등록하지 않은 주소이거나 키가 틀리면 실패한다. */
+  function loadKakaoSdk(key) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timeout")), 15000);
+      const s = document.createElement("script");
+      s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(key)}&autoload=false`;
+      s.onerror = () => { clearTimeout(timer); reject(new Error("load")); };
+      s.onload = () => {
+        if (!window.kakao || !kakao.maps) { clearTimeout(timer); return reject(new Error("load")); }
+        kakao.maps.load(() => { clearTimeout(timer); resolve(); });
+      };
+      document.head.append(s);
+    });
+  }
+
+  async function startKakaoMap() {
+    const box = $("#campus-map");
+    try {
+      const { kakao_js_key: key } = await (await api("/api/map-config")).json();
+      if (!key) return;
+      await loadKakaoSdk(key);
+      const first = Object.values(campuses)[0];
+      box.hidden = false;   // 크기가 있어야 지도가 제대로 그려진다
+      kakaoMap = new kakao.maps.Map(box, { center: new kakao.maps.LatLng(first.lat, first.lng), level: 5 });
+      kakaoMap.setZoomable(false);   // 휠로 화면을 내리다 지도가 확대되지 않게. 확대는 오른쪽 버튼으로
+      kakaoMap.addControl(new kakao.maps.ZoomControl(), kakao.maps.ControlPosition.RIGHT);
+      renderCampus();
+    } catch (e) {
+      kakaoMap = null; box.hidden = true;
+      console.warn("카카오맵을 불러오지 못했습니다. 키와 등록한 도메인을 확인하세요.");
+    }
+  }
+
+  /** 고른 학교의 캠퍼스를 보여 준다. '전체 학교'면 모든 학교를 한 지도에 표시한다. */
+  function renderCampus() {
+    const one = campuses[school];
+    const shown = one ? [one] : Object.values(campuses);
+    if (!shown.length) return;
+    $("#campus-name").textContent = one ? `${one.name} ${one.campus}` : `학교 ${shown.length}곳 · 학교를 고르면 자세히 보여요`;
+    const link = (href, text) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+    $("#campus-links").replaceChildren(...(one ? [link(one.map_url, "카카오맵에서 보기"), link(one.directions_url, "길찾기")] : []));
+    if (!kakaoMap) return;
+    kakaoMarkers.forEach((m) => m.setMap(null));
+    const points = shown.map((c) => new kakao.maps.LatLng(c.lat, c.lng));
+    kakaoMarkers = points.map((position, i) => new kakao.maps.Marker({ map: kakaoMap, position, title: `${shown[i].name} ${shown[i].campus}` }));
+    if (one) { kakaoMap.setLevel(5); kakaoMap.setCenter(points[0]); return; }
+    const bounds = new kakao.maps.LatLngBounds();
+    points.forEach((p) => bounds.extend(p));
+    kakaoMap.setBounds(bounds);
+  }
 
   // 히어로의 '질문 시작하기' → 입력창으로 이동 후 포커스
   $("#hero-ask").addEventListener("click", () => { q.scrollIntoView({ behavior: "smooth", block: "center" }); q.focus({ preventScroll: true }); });

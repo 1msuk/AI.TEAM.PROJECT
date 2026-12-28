@@ -40,6 +40,21 @@ class AskOut(BaseModel):
     error: AiErrorOut | None = Field(None, description="mode가 error일 때만 있음")
 
 
+class CampusOut(BaseModel):
+    school: str = Field(description="학교 키 (예: 계명대)")
+    name: str = Field(description="학교 정식 이름")
+    campus: str = Field(description="캠퍼스 이름")
+    lat: float = Field(description="위도 (WGS84, 도)")
+    lng: float = Field(description="경도 (WGS84, 도)")
+    map_url: str = Field(description="카카오맵에서 위치 보기")
+    directions_url: str = Field(description="카카오맵 길찾기 (도착지로 지정)")
+
+
+class CampusesOut(BaseModel):
+    count: int
+    items: list[CampusOut]
+
+
 class ErrorOut(BaseModel):
     """4xx·5xx 공통 오류."""
     detail: str = Field(description="화면에 그대로 보여 줄 안내 문장")

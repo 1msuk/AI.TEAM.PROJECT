@@ -95,6 +95,10 @@ class Settings:
     daily_total_limit: int = field(default_factory=lambda: _env_int("DAILY_TOTAL_LIMIT", 300))       # 서비스 전체
     # 위 세 값은 관리자 화면에서 바꾸면 DB(app_settings)의 값이 우선한다.
 
+    # 카카오맵 JavaScript 키. 브라우저로 보내는 키라 비밀이 아니지만, 카카오디벨로퍼스에 등록한 주소에서만 동작한다.
+    # REST API 키나 어드민 키를 넣으면 안 된다. 비어 있으면 지도 대신 카카오맵 링크만 보여 준다.
+    kakao_js_key: str = field(default_factory=lambda: (os.getenv("KAKAO_JS_KEY") or "").strip())
+
     # 관리자 계정 (admin.py 참고). ADMIN_USERS가 비어 있으면 관리자 기능이 꺼진다.
     admin_users: str = field(default_factory=lambda: os.getenv("ADMIN_USERS", ""))
     admin_secret: str | None = field(default_factory=lambda: os.getenv("ADMIN_SECRET") or None)
