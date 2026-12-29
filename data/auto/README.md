@@ -17,4 +17,14 @@
 | `sources.json` | 학교별 주소. 공지 주소가 `null`이면 아직 확인 전이라 수집하지 않음 |
 | `state.json` | 이미 본 공지와 페이지 지문 (자동 생성) |
 
-**처음 한 번 설정:** ① Settings → Actions → General → *Allow GitHub Actions to create and approve pull requests* 켜기 ② Render의 Deploy Hook 주소를 저장소 Secret `RENDER_DEPLOY_HOOK`에 넣기 (주소가 곧 비밀번호이므로 코드나 채팅에 적지 않기)
+**학교별 상태 (2026-12-29 GitHub Actions에서 실제 접속한 결과)**
+
+| 학교 | 학사일정 | 공지 | 비고 |
+|---|---|---|---|
+| 영남대 | 검사 통과 (66개) | 학사·장학 | 일정이 페이지 안 데이터(calData)로 들어 있음 |
+| 계명대 | 검사 통과 (129개) | 학사·장학 | 서버가 중간 인증서를 빠뜨려, 발급 기관에서 받아 검증한 뒤 채움 |
+| 대구대 | 검사 통과 (70개) | 제외 | robots.txt가 `/article/`을 막음 |
+| 경북대 | 읽기 규칙 있음 | 글 목록 읽기 확인 전 | 해외 서버에서 접속될 때와 안 될 때가 있음 |
+| 대구가톨릭대, 금오공대 | 접속 안 됨 | 접속 안 됨 | 해외 서버(GitHub Actions)의 연결에 응답하지 않음. 국내 PC에서 `python tools/auto_collect.py probe --only 대구가톨릭대 금오공대`로 확인 |
+
+**처음 한 번 설정:** ① Settings → Actions → General → *Allow GitHub Actions to create and approve pull requests* 켜기 (꺼져 있으면 PR 대신 이슈로 알림) ② Render 자동 배포를 쓰면 끝. 자동 배포를 끄고 쓸 때만 Deploy Hook 주소를 Secret `RENDER_DEPLOY_HOOK`에 넣기 (주소가 곧 비밀번호)

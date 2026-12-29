@@ -83,7 +83,7 @@ def test_kyungpook_and_keimyung_layouts():
     assert problems == [] and [(e.when(), e.label) for e in events] == [
         ("2026-02-10 ~ 2026-02-12", "1학기 수강신청"), ("2026-03-03", "개강"), ("2026-03-04 ~ 2026-03-09", "1학기 수강변경"),
         ("2026-03-27", "수업일수 1/4"), ("2026-12-31 ~ 2027-01-08", "휴학원 접수")]
-    kmu = ["2026년 학사일정", "일 | 월 | 화", "1 | 2 | 3", "03-03", "1학기 개강", "03-03~03-05", "수강정정", "06-09", "노동절[5.1.]휴강에 대한 보강일"]
+    kmu = ["2026년 학사일정", "일 | 월 | 화", "1 | 2 | 3", "03-03", "1학기 개강", "03-03~03-05", "수강정정", "06-09", "노동절[5.1.]휴강에 대한 보강일", "10월 10월 학사일정 달력", "12월 12월 학사일정 달력"]
     events, problems = ac.parse_schedule("".join(f"<p>{t}</p>" for t in kmu), TODAY)
     assert problems == [] and [(e.when(), e.label) for e in events] == [
         ("2026-03-03", "1학기 개강"), ("2026-03-03 ~ 2026-03-05", "수강정정"), ("2026-06-09", "노동절[5.1.]휴강에 대한 보강일")]
@@ -136,6 +136,11 @@ def test_document_round_trip(tmp_path):
     path = tmp_path / "t.txt"
     path.write_text(ac.schedule_doc("대구대학교", "https://x.ac.kr", events, TODAY), encoding="utf-8")
     assert ac.read_schedule_doc(path) == events
+    exams = [ac.Event(date(2026, 4, 21), date(2026, 4, 27), "중간시험"), ac.Event(date(2026, 10, 20), date(2026, 10, 26), "중간시험")]
+    text = ac.schedule_doc("영남대학교", "https://x.ac.kr", exams, TODAY)
+    assert "2026-04-27이다 (2026학년도 1학기)." in text and "2026-10-26이다 (2026학년도 2학기)." in text
+    path.write_text(text, encoding="utf-8")
+    assert ac.read_schedule_doc(path) == exams
 
 
 # ---------- 수집 예절 ----------
@@ -191,7 +196,7 @@ def test_two_digit_year_and_attachment_links():
 
 
 def test_body_skips_window_title_and_menu():
-    html = """<title>전과 신청 안내</title><p><a href="/a">장학제도</a></p><h2>전과 신청 안내</h2><p>작성자 학사팀 조회 9</p>
+    html = """<title>전과 신청 안내</title><p><a href="/a">장학제도</a></p><h2>전과 신청 안내</h2><p>작성자 학사팀 조회 9</p><p>기간 2026-12-29 ~ 2027-01-07</p><p>안내문.hwp (다운로드 : 9) 첨부파일 다운로드</p>
     <p>신청 기간은 1월 4일부터 1월 8일까지입니다.</p><p>목록</p><p>전과 신청 안내</p>"""
     assert ac.notice_body(html, "전과 신청 안내") == ["신청 기간은 1월 4일부터 1월 8일까지입니다."]
 

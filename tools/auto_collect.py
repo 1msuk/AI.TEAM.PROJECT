@@ -312,8 +312,8 @@ def to_lines(html: str, *, keep_menu: bool = False) -> list[Line]:
 WEEK = "월화수목금토일"
 _WD = rf"(?:\s*\(\s*([{WEEK}])(?:요일)?\s*\))?"
 _SEP = r"\s*[.\-월]\s*"      # '/'는 '수업일수 1/3선'을 날짜로 읽게 만들어 뺀다
-_DAY = rf"(?:(20\d\d)\s*[.\-/년]\s*)?(1[0-2]|0?[1-9]){_SEP}(3[01]|[12]\d|0?[1-9])(?!\d)\s*[.일]?{_WD}"
-RANGE = re.compile(rf"(?<![\d.\-/]){_DAY}(?:\s*[~∼〜～]\s*(?:{_DAY}|(3[01]|[12]\d|0?[1-9])(?!\d)\s*[.일]?{_WD}))?")
+_DAY = rf"(?:(20\d\d)\s*[.\-/년]\s*)?(1[0-2]|0?[1-9]){_SEP}(3[01]|[12]\d|0?[1-9])(?!\d|\s*월)\s*[.일]?{_WD}"
+RANGE = re.compile(rf"(?<![\d.\-/]){_DAY}(?:\s*[~∼〜～]\s*(?:{_DAY}|(3[01]|[12]\d|0?[1-9])(?!\d|\s*월)\s*[.일]?{_WD}))?")
 YEAR = re.compile(r"(20\d\d)\s*(?:학년도|년도|년)")
 
 
@@ -549,6 +549,13 @@ def _safe(text: str) -> str:
     return re.sub(r"^[#=\s]+", "", re.sub(r"\s+", " ", text)).strip()
 
 
+def _term(e: Event) -> str:
+    """영남대는 '중간시험'처럼 학기 없이 적는다. 1학기 시험을 물었는데 2학기 날짜로 답하지 않게 학기를 덧붙인다."""
+    if re.search(r"학기|계절|방학|입학|수시|정시", e.label) or e.start.month in (1, 2, 7, 8):
+        return ""
+    return f" ({e.start.year}학년도 {1 if e.start.month <= 6 else 2}학기)"
+
+
 def schedule_doc(name: str, url: str, events: list[Event], today: date) -> str:
     out = [f"# {name} 학사일정 (학교 홈페이지 자동 수집)", f"출처: {name} 홈페이지 학사일정 ({url})", f"확인일: {today}"]
     months: dict[str, list[Event]] = {}
@@ -558,7 +565,7 @@ def schedule_doc(name: str, url: str, events: list[Event], today: date) -> str:
         if i % 3 == 0:
             out.append("===쪽===")
         out.append(f"## {month}")
-        out += [f"{name} {_safe(e.label)} 일정은 {e.when()}이다." for e in items]
+        out += [f"{name} {_safe(e.label)} 일정은 {e.when()}이다{_term(e)}." for e in items]
     return "\n".join(out) + "\n"
 
 
@@ -567,7 +574,7 @@ def read_schedule_doc(path: Path) -> list[Event]:
         return []
     out = []
     for ln in path.read_text(encoding="utf-8").splitlines():
-        found = re.fullmatch(r"\S+ (.+) 일정은 (\S+?)(?: ~ (\S+?))?이다\.", ln)
+        found = re.fullmatch(r"\S+ (.+) 일정은 (\S+?)(?: ~ (\S+?))?이다(?: \(\S+ [12]학기\))?\.", ln)
         if found:
             out.append(Event(date.fromisoformat(found[2]), date.fromisoformat(found[3] or found[2]), found[1]))
     return sorted(out)
@@ -583,7 +590,7 @@ class Notice:
 
 POSTED = re.compile(r"(?<!\d)(20\d\d)[.\-/]\s?(\d{1,2})[.\-/]\s?(\d{1,2})(?!\d)|\| (\d\d)-(\d\d)-(\d\d)(?= \||$)")   # 계명대는 26-12-28
 # 합격자·선발자 명단처럼 개인정보가 실릴 수 있는 글은 본문을 가져오지 않는다
-PERSONAL = re.compile(r"명단|합격자|선발\s*결과|선정\s*결과|수혜자|대상자\s*(?:발표|명부)")
+PERSONAL = re.compile(r"명단|합격자|선발자|선발\s*결과|선정\s*결과|수혜자|대상자\s*(?:발표|명부)")
 
 
 def parse_board(html: str, base: str, today: date) -> list[Notice]:
@@ -636,14 +643,17 @@ def notice_body(html: str, title: str) -> list[str]:
                 break
             if any(re.sub(r"\s", "", t) == re.sub(r"\s", "", nxt.text) for t, _ in nxt.links):
                 continue                                          # 메뉴처럼 링크뿐인 줄
-            if re.match(r"작성자|작성일|등록일|조회|첨부파일|글번호", nxt.text):
+            if re.match(r"작성자|작성일|등록일|조회|첨부파일|글번호|No\.\d+$", nxt.text) or "첨부파일 다운로드" in nxt.text:
                 continue
+            if re.match(r"(?:게시\s*)?기간\s*:?\s*20\d\d-\d\d-\d\d\s*~", nxt.text):
+                continue                                          # 영남대의 게시 기간. 신청 기간으로 오해하면 안 된다
             text = mask_personal(_safe(nxt.text.replace("|", " ")))
             if len(text) >= 2:
                 body.append(text[:400])
         bodies.append(body)
     size = [sum(map(len, b)) for b in bodies]
-    return next((b[:60] for b, n in zip(reversed(bodies), reversed(size)) if n and n >= max(size) * 0.5), [])
+    best = next((b for b, n in zip(reversed(bodies), reversed(size)) if n and n >= max(size) * 0.5), [])
+    return best if len(best) <= 60 else [*best[:60], "뒷부분은 길어서 옮기지 않았다. 원문 링크에서 확인한다."]
 
 
 def _link_text(title: str) -> str:
@@ -825,8 +835,11 @@ def main() -> None:
     parser.add_argument("--report", type=Path, help="결과 표를 저장할 파일")
     parser.add_argument("--changed", type=Path, help="바뀐 자료 이름(확장자 없이)을 한 줄에 하나씩 저장할 파일")
     parser.add_argument("--accept", nargs="*", default=[], help="원본을 직접 확인해 검사 없이 반영할 학교 이름")
+    parser.add_argument("--only", nargs="+", help="이 학교만 실행 (예: 대구가톨릭대 금오공대)")
     args = parser.parse_args()
     collector = Collector(Fetcher())
+    if args.only:
+        collector.sources = {k: v for k, v in collector.sources.items() if k in args.only}
     collector.accept = set(args.accept)
     getattr(collector, args.mode)()
     if args.report:
