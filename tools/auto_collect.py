@@ -95,6 +95,7 @@ class Fetcher:
         self.delay_s = delay_s
         self._robots: dict[str, Robots | None] = {}
         self._last = 0.0
+        self.why: dict[str, str] = {}
 
     def _get(self, url: str) -> httpx.Response:
         wait = self.delay_s - (time.monotonic() - self._last)
@@ -110,23 +111,30 @@ class Fetcher:
             headers = {k: v for k, v in resp.headers.items() if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")}
             return httpx.Response(resp.status_code, headers=headers, content=body, request=resp.request)
         except httpx.HTTPError as exc:
-            raise CollectError(f"접속 실패 ({type(exc).__name__})") from exc
+            raise CollectError(f"접속 실패 ({type(exc).__name__}: {str(exc)[:120]})") from exc
         finally:
             self._last = time.monotonic()
 
     def robots(self, url: str) -> Robots | None:
         origin = "{0.scheme}://{0.netloc}".format(urlsplit(url))
         if origin not in self._robots:
+            self._robots[origin] = None                    # 규칙을 모르면 수집하지 않는다
+            target = origin + "/robots.txt"
             try:
-                resp = self._get(origin + "/robots.txt")
-                if resp.status_code == 200:
-                    self._robots[origin] = Robots(resp.text)
-                elif 400 <= resp.status_code < 500:
-                    self._robots[origin] = Robots("")      # 규칙이 없으면 허용 (RFC 9309)
-                else:
-                    self._robots[origin] = None            # 서버 오류·이동이면 규칙을 모르므로 수집하지 않음
-            except CollectError:
-                self._robots[origin] = None
+                for _ in range(5):                         # 학교 안에서의 이동은 따라간다 (RFC 9309)
+                    resp = self._get(target)
+                    if resp.is_redirect and _domain(urljoin(target, resp.headers["location"])) == _domain(url):
+                        target = urljoin(target, resp.headers["location"])
+                        continue
+                    if resp.status_code == 200:
+                        # 없는 주소에도 안내 화면(HTML)을 200으로 주는 학교가 있다. 규칙 파일이 없는 것으로 본다
+                        self._robots[origin] = Robots("" if resp.text.lstrip()[:1] == "<" else resp.text)
+                    elif 400 <= resp.status_code < 500:
+                        self._robots[origin] = Robots("")
+                    self.why[origin] = f"HTTP {resp.status_code}"
+                    break
+            except CollectError as exc:
+                self.why[origin] = str(exc)
         return self._robots[origin]
 
     def get(self, url: str) -> httpx.Response:
@@ -136,7 +144,8 @@ class Fetcher:
                 raise CollectError("학교 주소 밖으로 이동해 중단")
             rules = self.robots(url)
             if rules is None:
-                raise CollectError("robots.txt를 확인하지 못해 수집하지 않음")
+                reason = self.why.get("{0.scheme}://{0.netloc}".format(urlsplit(url)), "")
+                raise CollectError(f"robots.txt를 확인하지 못해 수집하지 않음 ({reason})")
             if not rules.allowed(url):
                 raise CollectError("robots.txt가 자동 수집을 막음")
             resp = self._get(url)
@@ -249,7 +258,7 @@ def to_lines(html: str, *, keep_menu: bool = False) -> list[Line]:
 # ---------------------------------------------------------------- 학사일정 읽기
 WEEK = "월화수목금토일"
 _WD = rf"(?:\s*\(\s*([{WEEK}])(?:요일)?\s*\))?"
-_SEP = r"\s*[.\-/월]\s*"
+_SEP = r"\s*[.\-월]\s*"      # '/'는 '수업일수 1/3선'을 날짜로 읽게 만들어 뺀다
 _DAY = rf"(?:(20\d\d)\s*[.\-/년]\s*)?(1[0-2]|0?[1-9]){_SEP}(3[01]|[12]\d|0?[1-9])(?!\d)\s*[.일]?{_WD}"
 RANGE = re.compile(rf"(?<![\d.\-/]){_DAY}(?:\s*[~∼〜～]\s*(?:{_DAY}|(3[01]|[12]\d|0?[1-9])(?!\d)\s*[.일]?{_WD}))?")
 YEAR = re.compile(r"(20\d\d)\s*(?:학년도|년도|년)")
