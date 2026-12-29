@@ -261,6 +261,16 @@ class Store:
         return [log_dict(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), r[7], json.loads(r[8] or "[]"),
                           r[10], r[11], [c for c in (r[12] or "").split("\u001f") if c], scope=r[9]) for r in rows]
 
+    # ---------- 외부 API 수집: Supabase 전용 (pg_cron·Edge Function). SQLite(로컬)에는 없다 ----------
+    def open_scholarships(self, today) -> list[dict]:
+        return []
+
+    def collector_status(self, runs: int = 24) -> dict:
+        return {"enabled": False, "reason": "외부 데이터 수집은 Supabase(DB_BACKEND=supabase)에서만 동작합니다."}
+
+    def request_collect(self, trigger: str = "manual") -> int:
+        raise NotImplementedError("외부 데이터 수집은 Supabase(DB_BACKEND=supabase)에서만 동작합니다.")
+
     def stats(self, days: int = 7) -> dict:
         """대시보드 지표. 질문 원문은 내보내지 않고 집계 값만 반환한다 (결과 모양: db_common.stats_dict)."""
         total, found, avg_ms, errors, general = self._one(

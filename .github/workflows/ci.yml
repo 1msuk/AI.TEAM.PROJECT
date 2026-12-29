@@ -35,3 +35,16 @@ jobs:
             echo "API 키로 보이는 값이 있습니다"; exit 1; fi
       - name: 테스트 (단위·API·평가 기준선 회귀)
         run: pytest
+
+  # Supabase Edge Function(외부 API 수집기)의 검증·재시도·키 가리기 로직
+  edge-function:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: 수집기 단위 테스트
+        run: deno test supabase/functions/collect-scholarships/lib_test.ts
+      - name: 수집기 타입 검사
+        run: deno check supabase/functions/collect-scholarships/index.ts

@@ -22,6 +22,7 @@ from .privacy import count_redactions, mask, public_contacts, redact, redact_tur
 from .schools import SCHOOL_CONTACTS, contact_line, detect_school, strip_school_names
 from .retriever import BM25Index, IndexedChunk, SearchHit
 from . import safety
+from . import scholarships
 from .store import SCHOOL_OWNER, DocumentRow, Store
 from .text import expand_query, is_english, numbers_in, split_sentences, tokenize
 from .verifier import verify
@@ -55,6 +56,7 @@ class QAService:
     generator: Generator
     _ip_counts: dict = field(default_factory=dict, init=False, repr=False)
     _ip_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
+    _sch_cache: tuple | None = field(default=None, init=False, repr=False)   # (날짜, 읽은 시각, 모집 중 장학금)
     # 학교 공개 자료에 있는 전화번호·이메일 (외부 AI로 보낼 때 가리지 않는 값)
     _public_contacts: frozenset = field(default=frozenset(), init=False, repr=False)
 
@@ -295,6 +297,11 @@ class QAService:
                 ask_text += f"\n(참고 자료는 사용자가 올린 '{doc.filename}' 파일입니다. 이 파일의 핵심 내용을 요약해 주세요.)"
         if is_llm:
             relevant = self._expand_to_pages(relevant)
+        # "지금 신청할 수 있는 장학금 있어?": 외부 API로 수집한 모집 중 장학금을 학교 자료 뒤에 최대 3개 덧붙인다
+        external = self._external_scholarship_hits(question, scope)
+        if external:
+            relevant = relevant + external
+            ask_text += EXTERNAL_DIRECTIVE
         # 관련 자료가 없어도 AI 생성기라면 부른다: 인사·소개·일반 질문은 프롬프트가 [일반]으로 답하고,
         # 학교 질문이면 NOT_FOUND를 돌려준다. 근거 인용 방식은 자료 없이 답할 수 없으므로 부르지 않는다.
         call_without_hits = self.settings.general_chat and is_llm
@@ -531,7 +538,9 @@ class QAService:
             # 사용자가 올린 자료로 답한 질문(내 자료 범위이거나 근거가 학교 자료가 아님)은 질문·답변 모두 가린다.
             # 대시보드는 누구나 보므로, 남의 PDF 요약이 그대로 보이면 개인 자료가 새어 나간다.
             private = it.pop("scope", None) == "mine" or any(
-                s.get("document_id") and s["document_id"] not in school_ids for s in it["sources"])
+                s.get("document_id") and s["document_id"] not in school_ids
+                and not str(s["document_id"]).startswith("ext:")   # 외부 공개 자료(수집한 장학금)는 공개
+                for s in it["sources"])
             for s in it["sources"]:
                 s.pop("document_id", None)
             it["sources"] = it["sources"][:3]
@@ -600,10 +609,30 @@ class QAService:
                                                 h.chunk.page, text), h.score, h.coverage))
         return pages
 
+    def _external_scholarship_hits(self, question: str, scope: str) -> list[SearchHit]:
+        """전체 범위에서 모집 중인 장학금을 물으면 수집한 장학금 중 맞는 것 최대 3개 (DB 조회는 10분마다 한 번)."""
+        if scope != "all" or not scholarships.asks_open_scholarship(question):
+            return []
+        today = datetime.now(KST).date()
+        cached = self._sch_cache
+        if not cached or cached[0] != today or time.monotonic() - cached[1] > 600:
+            try:
+                rows = self.store.open_scholarships(today)
+            except Exception as exc:   # 수집 표 문제로 질문 답변이 막히면 안 된다
+                log.warning("수집한 장학금을 읽지 못함: %s", exc)
+                rows = []
+            self._sch_cache = cached = (today, time.monotonic(), rows)
+        return [scholarships.to_hit(r) for r in scholarships.rank(cached[2], question, today)]
+
     @staticmethod
     def _source(hit: SearchHit, answer: str) -> dict:
-        return {"document_id": hit.chunk.document_id, "file": hit.chunk.filename,
-                "page": hit.chunk.page, "excerpt": best_excerpt(hit.chunk.text, answer)}
+        src = {"document_id": hit.chunk.document_id, "file": hit.chunk.filename,
+               "page": hit.chunk.page, "excerpt": best_excerpt(hit.chunk.text, answer)}
+        if hit.chunk.document_id == scholarships.EXTERNAL_DOC_ID:
+            # 외부 자료는 PDF가 없으므로 장학금 홈페이지(없으면 공공데이터포털)로 연결한다
+            m = re.search(r"^홈페이지: (https?://\S+)", hit.chunk.text, re.M)
+            src["url"] = m.group(1) if m else scholarships.SOURCE_URL
+        return src
 
     # ---------- 피드백 ----------
     def feedback(self, owner_id: str, log_id: int, rating: int, comment: str | None) -> None:
@@ -716,6 +745,10 @@ def clean_history(history: list[dict] | None) -> list[dict]:
             turns.append({"q": q, "a": a})
     return turns[-HISTORY_TURNS:]
 
+
+# 외부 장학금 근거를 붙였을 때 AI에게 덧붙이는 지시
+EXTERNAL_DIRECTIVE = ("\n(참고 자료 중 '[외부 장학금]'은 한국장학재단이 공개한 학자금 지원정보입니다. 모집기간·자격·금액은 "
+                      "자료에 적힌 그대로만 안내하고, 신청 전에 운영기관 홈페이지에서 최신 공고를 확인하라고 덧붙이세요.)")
 
 PRIVATE_QUESTION = "(내 자료에 대한 질문 · 내용 비공개)"
 PRIVATE_ANSWER = "(사용자가 올린 자료를 바탕으로 한 답변이라 공개하지 않아요)"

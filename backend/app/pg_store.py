@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
@@ -248,6 +249,79 @@ class PgStore:
                          r[2], r[3], r[4], r[5], bool(r[6]), r[7], r[8] or [], r[10], r[11], list(r[12] or []),
                          scope=r[9])
                 for r in rows]
+
+    # ---------- 외부 API 수집 (scholarships, collect_runs: database/migrations/20261229_scholarship_collector.sql) ----
+    _SCH_COLS = ("id", "provider", "name", "provider_type", "univ_type", "grade_type", "major_type", "grade_criteria",
+                 "income_criteria", "support_detail", "special_qualification", "residency", "selection_count",
+                 "restriction", "documents", "homepage", "apply_start", "apply_end", "source_file")
+
+    def open_scholarships(self, today) -> list[dict]:
+        """모집 종료일이 오늘 이후(또는 날짜 없음)인 장학금. 수집 표가 없으면 빈 목록."""
+        try:
+            with self._pool.connection() as conn:
+                rows = conn.execute(
+                    f"SELECT {', '.join(self._SCH_COLS)} FROM scholarships"
+                    " WHERE apply_end IS NULL OR apply_end >= %s LIMIT 5000", (today,)).fetchall()
+        except psycopg.errors.UndefinedTable:
+            return []
+        return [dict(zip(self._SCH_COLS, r)) for r in rows]
+
+    def collector_status(self, runs: int = 24) -> dict:
+        """관리자 대시보드: 최근 수집 시간·건수·성공률·오류 (수집 표가 없으면 enabled=False)."""
+        cols = ("id", "trigger", "retry_of", "status", "started_at", "finished_at", "duration_ms", "source_file",
+                "fetched", "valid", "invalid", "upserted", "attempts", "error")
+        try:
+            with self._pool.connection() as conn:
+                recent = conn.execute(
+                    f"SELECT {', '.join(cols)} FROM collect_runs WHERE job = 'scholarships'"
+                    " ORDER BY started_at DESC LIMIT %s", (runs,)).fetchall()
+                day_total, day_ok = conn.execute(
+                    "SELECT COUNT(*) FILTER (WHERE status <> 'running'),"
+                    " COUNT(*) FILTER (WHERE status IN ('success', 'partial'))"
+                    " FROM collect_runs WHERE job = 'scholarships' AND started_at > now() - interval '24 hours'"
+                ).fetchone()
+                last_ok = conn.execute(
+                    "SELECT finished_at, upserted FROM collect_runs WHERE job = 'scholarships'"
+                    " AND status IN ('success', 'partial') ORDER BY started_at DESC LIMIT 1").fetchone()
+                total, open_now = conn.execute(
+                    "SELECT COUNT(*), COUNT(*) FILTER (WHERE apply_end IS NULL OR apply_end >= current_date)"
+                    " FROM scholarships").fetchone()
+                by_type = conn.execute(
+                    "SELECT COALESCE(provider_type, '기타'), COUNT(*) FROM scholarships"
+                    " WHERE apply_end IS NULL OR apply_end >= current_date GROUP BY 1 ORDER BY 2 DESC LIMIT 8"
+                ).fetchall()
+                closing = conn.execute(
+                    "SELECT provider, name, apply_end FROM scholarships"
+                    " WHERE apply_end BETWEEN current_date AND current_date + 14 ORDER BY apply_end LIMIT 5"
+                ).fetchall()
+        except psycopg.errors.UndefinedTable:
+            return {"enabled": False}
+
+        def run_dict(r):
+            d = dict(zip(cols, r))
+            for k in ("started_at", "finished_at"):
+                d[k] = _iso(d[k]) if d[k] else None
+            return d
+
+        return {
+            "enabled": True,
+            "source": "한국장학재단 학자금지원정보(대학생) · 공공데이터포털",
+            "schedule": "매시 7분 (실패하면 37분에 최대 2번 다시 수집)",
+            "last_success_at": _iso(last_ok[0]) if last_ok and last_ok[0] else None,
+            "last_success_count": last_ok[1] if last_ok else 0,
+            "success_rate_24h": (day_ok / day_total) if day_total else None,
+            "runs_24h": day_total,
+            "scholarships_total": total,
+            "scholarships_open": open_now,
+            "open_by_type": [{"type": t, "count": n} for t, n in by_type],
+            "closing_soon": [{"provider": p, "name": n, "apply_end": e.isoformat()} for p, n, e in closing],
+            "runs": [run_dict(r) for r in recent],
+        }
+
+    def request_collect(self, trigger: str = "manual") -> int:
+        """지금 다시 수집: DB 함수가 Vault의 토큰으로 Edge Function을 부른다 (비동기, 요청 번호만 돌려줌)."""
+        with self._pool.connection() as conn:
+            return int(conn.execute("SELECT public.request_scholarship_collect(%s)", (trigger,)).fetchone()[0])
 
     def stats(self, days: int = 7) -> dict:
         """대시보드 지표. 질문 원문은 내보내지 않고 집계 값만 반환한다 (store.py와 같은 형식)."""

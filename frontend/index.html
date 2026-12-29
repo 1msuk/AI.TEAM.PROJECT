@@ -251,6 +251,13 @@
   .kpi .value { font-size: 28px; font-weight: 800; margin-top: 6px; letter-spacing: -.02em; }
   .kpi .state { display: inline-block; font-size: 12px; font-weight: 700; margin-top: 6px; padding: 2px 8px; border-radius: 6px; background: #f1f5f9; color: var(--muted); }
   .state.ok { color: var(--ok); background: #e9f8ee; } .state.warn { color: var(--warn); background: var(--accent-weak); } .state.bad { color: var(--bad); background: #fdecec; }
+  .collector-card { margin-top: 14px; }
+  .collector-card .grid { margin: 8px 0 12px; }
+  .run-bars { display: flex; align-items: flex-end; gap: 3px; height: 64px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .run-bars span { flex: 1; min-width: 4px; border-radius: 3px 3px 0 0; background: var(--primary); }
+  .run-bars span.failed { background: #dc2626; } .run-bars span.partial { background: #d97706; } .run-bars span.running { background: #94a3b8; }
+  .collector-card table { width: 100%; font-size: 13px; margin-top: 10px; }
+  .collector-card td.err { color: #b91c1c; max-width: 360px; overflow-wrap: anywhere; }
   .stats-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
   /* 대시보드 - 최근 질문과 답변 */
   .msg-a.crisis { border-color: #f4b6b6; background: #fff7f7; }
@@ -632,6 +639,13 @@
     <div class="stats-row">
       <div class="card"><div class="card-title">프롬프트 버전별 비교</div><div id="by-version"></div></div>
       <div class="card"><div class="card-title">최근 7일 질문 수</div><div id="daily"></div></div>
+    </div>
+    <!-- 외부 데이터 수집: Supabase pg_cron이 1시간마다 Edge Function으로 한국장학재단 API를 수집 (collect_runs 기록) -->
+    <div class="card collector-card">
+      <div class="card-title"><span>외부 데이터 수집 · 한국장학재단 장학금</span>
+        <button class="btn outline" type="button" id="collector-run">지금 다시 수집</button>
+      </div>
+      <div id="collector"></div>
     </div>
     <!-- 최근 질문과 답변: DB(chat_logs + feedback)에 쌓인 실제 기록. 사용자 ID는 안 보이고 학번·이메일은 가려짐 -->
     <div class="card logs-card">
@@ -1171,7 +1185,7 @@
     card.append(body);
     for (const s of data.sources) {
       card.append(el("div", { class: "source", title: "원문 열기", role: "button", tabindex: "0", onclick: () => openSource(s), onkeydown: (e) => { if (e.key === "Enter") openSource(s); } },
-        el("b", {}, en ? `📄 ${s.file} · p.${s.page}` : `📄 ${s.file} · ${s.page}쪽`), el("small", {}, s.excerpt)));
+        el("b", {}, s.url ? `🔗 ${s.file}` : en ? `📄 ${s.file} · p.${s.page}` : `📄 ${s.file} · ${s.page}쪽`), el("small", {}, s.excerpt)));
     }
     if (en && data.sources.length) card.append(el("div", { class: "meta" }, "Sources are Korean university documents."));
     card.append(el("div", { class: "meta meta-row" },
@@ -1260,6 +1274,8 @@
 
   /** 근거 카드 클릭 → 원문 PDF 해당 쪽 열기 (팝업 차단을 피하려고 빈 창을 먼저 연다) */
   async function openSource(s) {
+    // 외부 공개 자료(수집한 장학금)는 PDF가 없으므로 기관 홈페이지로
+    if (s.url) { window.open(s.url, "_blank", "noopener"); return; }
     const win = window.open("", "_blank");
     try {
       const res = await api(`/api/documents/${s.document_id}/file`);
@@ -1437,12 +1453,77 @@
         el("b", { style: "min-width:24px;text-align:right" }, d.questions))) : [el("p", { class: "notice" }, "아직 기록이 없습니다.")]));
 
       loadLogs();
+      loadCollector();
       $("#updated").textContent = `마지막 갱신: ${new Date(s.updated_at).toLocaleString("ko-KR")} · 표본이 적을 때는 비율을 조심해서 해석하세요.`;
     } catch (err) {
       if (err.status === 401) { loadAdmin(); return; }   // 로그인이 풀렸으면 관리자 화면으로
       $("#kpis").replaceChildren(el("p", { class: "error" }, err.message));
     }
   }
+  // ---------- 외부 데이터 수집 현황 (관리자) ----------
+  const STATUS_KO = { success: "성공", partial: "일부 성공", failed: "실패", running: "수집 중" };
+  const TRIGGER_KO = { cron: "정시", manual: "수동", retry: "재수집" };
+  const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "-");
+  async function loadCollector() {
+    const box = $("#collector");
+    box.replaceChildren(el("span", { class: "spinner" }));
+    try {
+      const c = await adminApi("/api/admin/collector");
+      if (!c.enabled) {
+        $("#collector-run").hidden = true;
+        box.replaceChildren(el("p", { class: "notice" }, c.reason || "수집 표가 아직 없습니다. database/migrations의 수집기 SQL을 먼저 실행하세요."));
+        return;
+      }
+      $("#collector-run").hidden = false;
+      const last = c.runs[0];
+      const lastState = !last ? ["state", "기록 없음"] : last.status === "success" ? ["state ok", "성공"]
+        : last.status === "failed" ? ["state bad", "실패"] : ["state warn", STATUS_KO[last.status]];
+      box.replaceChildren(
+        el("div", { class: "grid" },
+          kpi("최근 수집 시각", fmtTime(last && last.started_at), lastState),
+          kpi("최근 성공 수집 건수", `${c.last_success_count}건`, ["state", c.last_success_at ? `성공: ${fmtTime(c.last_success_at)}` : "성공 기록 없음"]),
+          kpi("24시간 성공률", pct(c.success_rate_24h), [...level(c.success_rate_24h, (v) => v >= 0.9, (v) => v >= 0.5).slice(0, 1), `${c.runs_24h}번 실행`]),
+          kpi("모집 중 장학금", `${c.scholarships_open}건`, ["state", `저장된 전체 ${c.scholarships_total}건`])),
+        el("div", { class: "notice" }, `${c.source} · ${c.schedule}`),
+        // 최근 실행 막대: 높이 = 저장 건수, 색 = 결과 (오래된 것 → 최신)
+        el("div", { class: "run-bars", role: "img", "aria-label": "최근 수집 실행 결과" },
+          ...c.runs.slice().reverse().map((r) => {
+            const max = Math.max(1, ...c.runs.map((x) => x.upserted));
+            return el("span", { class: r.status, title: `${fmtTime(r.started_at)} · ${STATUS_KO[r.status]} · ${r.upserted}건`,
+              style: `height:${Math.max(6, (r.upserted / max) * 100)}%` });
+          })),
+        c.open_by_type.length ? el("div", { style: "margin-top:10px" }, ...c.open_by_type.map((t) => {
+          const max = Math.max(...c.open_by_type.map((x) => x.count));
+          return el("div", { class: "doc" }, el("span", { style: "font-size:12px;color:var(--muted);min-width:110px" }, t.type),
+            el("span", { style: "flex:1;height:10px;background:var(--track);border-radius:999px;position:relative" },
+              el("span", { style: `position:absolute;left:0;top:0;bottom:0;width:${(t.count / max) * 100}%;background:var(--primary);border-radius:999px` })),
+            el("b", { style: "min-width:36px;text-align:right" }, t.count));
+        })) : el("span"),
+        c.closing_soon.length ? el("p", { class: "notice" }, "2주 안에 마감: " + c.closing_soon.map((x) => `${x.provider} ${x.name}(${x.apply_end})`).join(", ")) : el("span"),
+        el("table", {},
+          el("tr", {}, el("th", {}, "시작"), el("th", {}, "방식"), el("th", {}, "결과"), el("th", {}, "받음/저장"), el("th", {}, "호출"), el("th", {}, "오류")),
+          ...c.runs.slice(0, 8).map((r) => el("tr", {},
+            el("td", {}, fmtTime(r.started_at)), el("td", {}, TRIGGER_KO[r.trigger] || r.trigger),
+            el("td", {}, STATUS_KO[r.status] || r.status), el("td", {}, `${r.fetched}/${r.upserted}`),
+            el("td", {}, r.attempts), el("td", { class: "err" }, r.error || "")))));
+    } catch (err) {
+      if (err.status === 401) return;
+      box.replaceChildren(el("p", { class: "error" }, err.message));
+    }
+  }
+  $("#collector-run").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;   // 중복 클릭 방지 (서버도 이미 수집 중이면 건너뜀)
+    try {
+      await adminApi("/api/admin/collector/run", { method: "POST" });
+      btn.textContent = "요청함 · 잠시 뒤 새로고침";
+      setTimeout(() => { loadCollector(); btn.disabled = false; btn.textContent = "지금 다시 수집"; }, 15000);
+    } catch (err) {
+      btn.disabled = false;
+      alertInline(err.message);
+    }
+  });
+
   // ---------- 공지 배너 (모두) ----------
   const NOTICE_TODAY = "notice_hide_today";   // 오늘 하루 보지 않기: 내 컴퓨터 날짜로 오늘까지
   const todayStr = () => new Date().toLocaleDateString("sv-SE");   // YYYY-MM-DD (현지 날짜)

@@ -199,6 +199,8 @@ AI 오류일 때 (`200`)
 | `DELETE /api/admin/logs/{id}` | | `204` (질문 기록과 그 피드백 삭제) |
 | `GET /api/admin/stats` | | 대시보드 지표 (질문 원문 없음) |
 | `GET /api/admin/logs?limit=30` | | 최근 질문·답변·피드백. 사용자 ID 없음, 학번·이메일 가림, 내 자료·상담·부적절 질문은 내용 숨김 |
+| `GET /api/admin/collector` | | 외부 API 수집 현황 `{enabled, last_success_at, last_success_count, success_rate_24h, runs_24h, scholarships_total, scholarships_open, open_by_type[], closing_soon[], runs[]}`. SQLite면 `{enabled: false}` ([수집 설계](data-collection.md)) |
+| `POST /api/admin/collector/run` | | `202 {requested, request_id}` 지금 다시 수집. SQLite면 `409` |
 
 ## 5. 외부 AI API 연결 (Gemini)
 
