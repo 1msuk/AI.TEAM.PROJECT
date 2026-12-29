@@ -329,7 +329,7 @@ class Event:
 
 def _clean_label(text: str) -> str:
     text = re.sub(r"^\s*(?:1[0-2]|0?[1-9])\s*월\s*(?=\||$)", " ", text)
-    text = re.sub(r"[|]+", " ", text)
+    text = re.sub(r"[|]+|\(\s*\)", " ", text)
     return re.sub(r"\s+", " ", text).strip(" -·:~,.")
 
 
@@ -347,7 +347,11 @@ def parse_schedule(html: str, today: date) -> tuple[list[Event], list[str]]:
     tries = [(y, *_read(lines, y)) for y in (today.year, today.year - 1, today.year + 1)]
     best = min(tries, key=lambda t: (t[3][1] - t[3][0], -shown.count(t[0])))
     events, problems, (right, total) = best[1], best[2], best[3]
-    if total == 0 and not best[4]:
+    titles = {int(y) for ln in lines for y in re.findall(r"(20\d\d)\s*(?:학년도|년도?)?\s*(?:학부\s*)?학사(?:일정|력)", ln.text)}
+    if total == 0 and len(titles) == 1 and titles <= {t[0] for t in tries}:
+        best = next(t for t in tries if t[0] in titles)
+        events, problems = best[1], best[2]
+    elif total == 0 and not best[4]:
         problems = ["연도를 확인할 요일이나 연도 표시가 없음", *problems]
     return events, problems
 
@@ -370,7 +374,8 @@ def _labels(text: str) -> list[str]:
     parts = [_clean_label(t) for t in re.split(r"[▪■●•]", text)]
     if len(parts) > 1 and parts[0] in ("대학", "학부", "공통", ""):
         parts = parts[1:]
-    return [t for t in parts if t]
+    # 학부생 서비스이므로 '[대학원]'으로 시작하는 일정은 넣지 않는다
+    return [t for t in parts if t and not t.startswith("[대학원]")]
 
 
 def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[int, int], bool]:
@@ -383,6 +388,8 @@ def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[i
     pending: tuple[date, date] | None = None
     for ln in lines:
         match = RANGE.search(ln.text)
+        if pending and match and ln.text[: match.start()].strip():
+            match = None                                # 계명대 '노동절[5.1.]휴강에 대한 보강일'
         if not match:
             if pending and len(ln.text) <= 120:
                 found += [Event(*pending, label) for label in _labels(ln.text)]
@@ -413,6 +420,18 @@ def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[i
             if name and WEEK[day.weekday()] != name:    # 연도를 잘못 짚으면 요일이 어긋난다
                 problems.append(f"요일이 맞지 않음: {match.group(0).strip()} (계산하면 {day} {WEEK[day.weekday()]})")
         rest = ln.text[: match.start()] + " | " + ln.text[match.end():]
+        again = RANGE.search(rest)
+        if again and (int(again[2]), int(again[3])) == (start.month, start.day) and start == end:
+            # 경북대 '02.10(화)1학기 수강신청 (2.10.~2.12.)': 뒤에 같은 날로 시작하는 기간이 다시 적혀 있으면 그것이 전체 기간이다
+            try:
+                if again[6]:
+                    end = date(year + (int(again[6]) < start.month), int(again[6]), int(again[7]))
+                elif again[9]:
+                    end = date(year, start.month, int(again[9]))
+            except ValueError:
+                problems.append(f"없는 날짜: {ln.text[:60]}")
+                continue
+            rest = (rest[: again.start()] + " " + rest[again.end():]).replace("()", "").replace("( )", "")
         if RANGE.search(rest):
             problems.append(f"한 줄에 날짜가 여러 개: {ln.text[:60]}")
             continue
@@ -455,6 +474,12 @@ def verified_events(school: str, src_dir: Path = SRC_DIR) -> list[Event]:
             continue
         for ln in path.read_text(encoding="utf-8").splitlines():
             hits = list(ISO.finditer(ln))
+            dotted = list(RANGE.finditer(ln))
+            if not hits and len(dotted) == 1 and dotted[0][1] and dotted[0].start() > 3:
+                y, m, d, _, y2, m2, d2, _, only, _ = dotted[0].groups()
+                a = date(int(y), int(m), int(d))
+                b = date(int(y2 or y) + (not y2 and int(m2) < a.month), int(m2), int(d2)) if m2 else a.replace(day=int(only)) if only else a
+                out.append(Event(a, b, ln[: dotted[0].start()]))
             if len(hits) == 1:                         # 한 문장에 날짜 하나인 줄만 써야 짝이 확실하다
                 a, b = hits[0].groups()
                 out.append(Event(date.fromisoformat(a), date.fromisoformat(b or a), ln[: hits[0].start()]))
@@ -477,7 +502,9 @@ def disagreements(new: list[Event], verified: list[Event]) -> list[str]:
     out = []
     for v in verified:
         same = [e for e in new if abs((e.start - v.start).days) <= 60 and _alike(e.label, v.label)]
-        if same and not any((e.start, e.end) == (v.start, v.end) for e in same):
+        # 영남대처럼 나흘짜리 기간을 하루씩 네 줄로 적은 것은 같은 내용이다
+        split = same and min(e.start for e in same) == v.start and max(e.end for e in same) == v.end
+        if same and not split and not any((e.start, e.end) == (v.start, v.end) for e in same):
             out.append(f"확인해 둔 자료와 다름: {same[0].label} 자료 {v.when()}, 학교 {same[0].when()}")
     return out
 
@@ -554,7 +581,7 @@ class Notice:
     url: str
 
 
-POSTED = re.compile(r"(?<!\d)(20\d\d)[.\-/]\s?(\d{1,2})[.\-/]\s?(\d{1,2})(?!\d)")
+POSTED = re.compile(r"(?<!\d)(20\d\d)[.\-/]\s?(\d{1,2})[.\-/]\s?(\d{1,2})(?!\d)|\| (\d\d)-(\d\d)-(\d\d)(?= \||$)")   # 계명대는 26-12-28
 # 합격자·선발자 명단처럼 개인정보가 실릴 수 있는 글은 본문을 가져오지 않는다
 PERSONAL = re.compile(r"명단|합격자|선발\s*결과|선정\s*결과|수혜자|대상자\s*(?:발표|명부)")
 
@@ -564,11 +591,12 @@ def parse_board(html: str, base: str, today: date) -> list[Notice]:
     out: dict[str, Notice] = {}
     for ln in to_lines(html):
         dates = POSTED.findall(ln.text)
-        links = [(t, h) for t, h in ln.links if len(t) >= 5 and not h.lower().startswith(("javascript:", "#", "mailto:", "tel:"))]
+        links = [(t, h) for t, h in ln.links if len(t) >= 5 and not h.lower().startswith(("javascript:", "#", "mailto:", "tel:")) and not re.search(r"download", h, re.I)]
         if not dates or not links:
             continue
         try:
-            posted = date(*map(int, dates[-1]))
+            y, m, d, yy, mm, dd = dates[-1]
+            posted = date(int(y or f"20{yy}"), int(m or mm), int(d or dd))
         except ValueError:
             continue
         if posted > today + timedelta(days=1):
@@ -576,14 +604,14 @@ def parse_board(html: str, base: str, today: date) -> list[Notice]:
         title, href = max(links, key=lambda p: len(p[0]))
         url = canonical(urljoin(base, href))
         if _domain(url) == _domain(base):
-            out.setdefault(url, Notice(posted, _safe(re.sub(r"\s*(?:새\s*글|NEW|N)$", "", title)), url))
+            out.setdefault(url, Notice(posted, _safe(re.sub(r"^\d{1,3}\s+(?=\D|20\d\d)|\s*(?:새\s*글|NEW|N)$", "", title)), url))
     return sorted(out.values(), key=lambda n: (n.posted, n.url), reverse=True)
 
 
 def canonical(url: str) -> str:
     """쪽 번호·검색어처럼 볼 때마다 바뀌는 값을 빼서 같은 글을 다시 새 글로 보지 않게 한다."""
     parts = urlsplit(urldefrag(url)[0])
-    drop = re.compile(r"page|offset|limit|search|keyword|srch|sort|jsessionid", re.I)
+    drop = re.compile(r"page|offset|limit|search|keyword|srch|sort|jsessionid|^srYearMonth$|^ref$", re.I)
     query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if v and not drop.search(k)]
     return urlunsplit((parts.scheme, parts.netloc, re.sub(r";jsessionid=[^/?]*", "", parts.path), urlencode(query), ""))
 
@@ -595,20 +623,27 @@ def mask_personal(text: str) -> str:
 
 
 def notice_body(html: str, title: str) -> list[str]:
-    """본문 줄. 제목이 나온 자리부터 읽고, 메뉴·이전글 목록은 뺀다."""
-    texts = [ln.text for ln in to_lines(html)]
+    """본문 줄. 제목은 창 제목·메뉴·본문 위에 여러 번 나오므로, 뒤에서부터 보아 글이 충분한 자리를 고른다."""
+    lines = to_lines(html)
     probe = re.sub(r"\W", "", title)[:20]
-    begin = next((i for i, t in enumerate(texts) if probe and probe in re.sub(r"\W", "", t)), None)
-    if begin is None:
-        return []
-    body = []
-    for t in texts[begin + 1:]:
-        if re.match(r"(?:\|?\s*)(?:이전\s*글|다음\s*글|목록)(?:\s|$|\|)", t):
-            break
-        t = mask_personal(_safe(t.replace("|", " ")))
-        if len(t) >= 2:
-            body.append(t[:400])
-    return body[:60]
+    bodies = []
+    for i, ln in enumerate(lines):
+        if not probe or probe not in re.sub(r"\W", "", ln.text):
+            continue
+        body = []
+        for nxt in lines[i + 1:]:
+            if re.match(r"(?:이전\s*글|다음\s*글|목록)(?:\s|$|\|)", nxt.text):
+                break
+            if any(re.sub(r"\s", "", t) == re.sub(r"\s", "", nxt.text) for t, _ in nxt.links):
+                continue                                          # 메뉴처럼 링크뿐인 줄
+            if re.match(r"작성자|작성일|등록일|조회|첨부파일|글번호", nxt.text):
+                continue
+            text = mask_personal(_safe(nxt.text.replace("|", " ")))
+            if len(text) >= 2:
+                body.append(text[:400])
+        bodies.append(body)
+    size = [sum(map(len, b)) for b in bodies]
+    return next((b[:60] for b, n in zip(reversed(bodies), reversed(size)) if n and n >= max(size) * 0.5), [])
 
 
 def _link_text(title: str) -> str:

@@ -75,6 +75,20 @@ def test_yeungnam_embedded_calendar_and_daegu_multi_item_cell():
     assert problems == [] and [e.label for e in events[-3:]] == ["제1학기 수업일수 1/3선", "여름 계절수업 수강신청", "제2학기 전과 신청기간"]
 
 
+def test_kyungpook_and_keimyung_layouts():
+    """2026-12-29 실제 페이지에서 확인한 모양."""
+    knu = ["학사일정 2026년도 이전 2026 다음", "2026년02월", "02.10(화)1학기 수강신청 (2.10.~2.12.)", "02.23(월)[대학원] 수료생 등록 신청 : 2.23.~2.25.",
+           "03.03(화)개강 (3.3.)", "03.04(수)1학기 수강변경 (3.4.~3.9)", "03.27(금)수업일수 1/4 (3.27.)", "12.31(목)휴학원 접수 (12.31.~1.8.)"]
+    events, problems = ac.parse_schedule("".join(f"<p>{t}</p>" for t in knu), TODAY)
+    assert problems == [] and [(e.when(), e.label) for e in events] == [
+        ("2026-02-10 ~ 2026-02-12", "1학기 수강신청"), ("2026-03-03", "개강"), ("2026-03-04 ~ 2026-03-09", "1학기 수강변경"),
+        ("2026-03-27", "수업일수 1/4"), ("2026-12-31 ~ 2027-01-08", "휴학원 접수")]
+    kmu = ["2026년 학사일정", "일 | 월 | 화", "1 | 2 | 3", "03-03", "1학기 개강", "03-03~03-05", "수강정정", "06-09", "노동절[5.1.]휴강에 대한 보강일"]
+    events, problems = ac.parse_schedule("".join(f"<p>{t}</p>" for t in kmu), TODAY)
+    assert problems == [] and [(e.when(), e.label) for e in events] == [
+        ("2026-03-03", "1학기 개강"), ("2026-03-03 ~ 2026-03-05", "수강정정"), ("2026-06-09", "노동절[5.1.]휴강에 대한 보강일")]
+
+
 # ---------- 바로 반영해도 되는지 ----------
 def check(rows=ROWS, old=(), truth=None):
     events, problems = ac.parse_schedule(page(rows), TODAY)
@@ -165,6 +179,21 @@ BOARD = """<table><tr><th>제목</th><th>작성일</th></tr>
 <a href="/x">개인정보처리방침 안내</a>"""
 VIEW = """<h2>2027학년도 1학기 휴학·복학 신청 안내</h2><p>신청 기간: 2027. 1. 4. ~ 1. 29.</p><p>담당자 010-1234-5678, 학번 20231234</p>
 <p>===쪽===</p><p># 가짜 제목</p><p>문의 053-850-1234</p><ul><li>이전글 | 다른 글</li></ul><p>푸터</p>"""
+
+
+def test_two_digit_year_and_attachment_links():
+    html = """<table><tr><td>3159</td><td><a href="p.jsp?pageNo=1&cmd=2&parm_bod_uid=9">졸업예정자 다전공 신청 안내</a></td><td>교무학사팀</td><td>26-12-29</td><td>40</td></tr></table>
+    <ul><li><a href="?mode=view&articleNo=5&srYearMonth=2026-12&ref=calendar">16 2027학년도 전부(과) 신청 안내</a> 조회수 26 2026.12.29</li>
+    <li><a href="?mode=fileDownload&articleNo=5">2026.12.29 아주 긴 첨부파일 이름입니다.hwp</a></li></ul>"""
+    got = ac.parse_board(html, "https://www.x.ac.kr/b.do", TODAY)
+    assert {(n.title, n.url) for n in got} == {("졸업예정자 다전공 신청 안내", "https://www.x.ac.kr/p.jsp?cmd=2&parm_bod_uid=9"),
+                                              ("2027학년도 전부(과) 신청 안내", "https://www.x.ac.kr/b.do?mode=view&articleNo=5")}
+
+
+def test_body_skips_window_title_and_menu():
+    html = """<title>전과 신청 안내</title><p><a href="/a">장학제도</a></p><h2>전과 신청 안내</h2><p>작성자 학사팀 조회 9</p>
+    <p>신청 기간은 1월 4일부터 1월 8일까지입니다.</p><p>목록</p><p>전과 신청 안내</p>"""
+    assert ac.notice_body(html, "전과 신청 안내") == ["신청 기간은 1월 4일부터 1월 8일까지입니다."]
 
 
 def make_collector(tmp_path, handler=None):
