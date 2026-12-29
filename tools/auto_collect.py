@@ -205,6 +205,8 @@ class Fetcher:
                 continue
             if resp.status_code != 200:
                 raise CollectError(f"HTTP {resp.status_code}")
+            if len(resp.content) < 2000 and re.search(r"서비스가?\s*(?:일시\s*)?중단|점검\s*중", decode(resp)):
+                raise CollectError("학교 서비스 점검 중")          # 점검 화면을 '내용이 바뀜'으로 보지 않는다
             return resp
         raise CollectError("이동이 너무 많음")
 
@@ -226,7 +228,7 @@ def decode(resp: httpx.Response) -> str:
             return resp.content.decode("cp949" if name.lower() in ("euc-kr", "ks_c_5601-1987") else name)
         except (UnicodeDecodeError, LookupError):
             continue
-    raise CollectError("글자 인코딩을 알 수 없음")
+    return resp.content.decode("utf-8", "replace")
 
 
 # ---------------------------------------------------------------- HTML -> 줄
@@ -337,6 +339,9 @@ def parse_schedule(html: str, today: date) -> tuple[list[Event], list[str]]:
     페이지에는 '2010년~2027년' 같은 연도 선택 목록이 섞여 있어 글자만 보고는 연도를 정할 수 없다.
     그래서 후보 연도로 각각 읽어 보고, 날짜 옆 요일이 가장 잘 맞는 연도를 고른다.
     """
+    embedded = _embedded(html)
+    if embedded is not None:
+        return embedded, []
     lines = to_lines(html)
     shown = [int(y) for ln in lines for y in YEAR.findall(ln.text)]
     tries = [(y, *_read(lines, y)) for y in (today.year, today.year - 1, today.year + 1)]
@@ -345,6 +350,27 @@ def parse_schedule(html: str, today: date) -> tuple[list[Event], list[str]]:
     if total == 0 and not best[4]:
         problems = ["연도를 확인할 요일이나 연도 표시가 없음", *problems]
     return events, problems
+
+
+def _embedded(html: str) -> list[Event] | None:
+    """영남대처럼 일정을 페이지 안의 데이터(calData)로 넣어 둔 경우. 연도까지 적혀 있어 가장 정확하다."""
+    found = re.search(r"\bcalData\s*=\s*(\[.*?\])\s*;", html, re.S)
+    if not found:
+        return None
+    try:
+        rows = json.loads(found[1])
+        return sorted({Event(date.fromisoformat(r["startDt"][:10]), date.fromisoformat(r["endDt"][:10]),
+                             _clean_label(r["text"].replace("_", " "))) for r in rows if r.get("text")})
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _labels(text: str) -> list[str]:
+    """대구대는 한 칸에 '대학▪ 일정A▪ 일정B'처럼 여러 일정을 적는다. 맨 앞 구분(대학)은 뺀다."""
+    parts = [_clean_label(t) for t in re.split(r"[▪■●•]", text)]
+    if len(parts) > 1 and parts[0] in ("대학", "학부", "공통", ""):
+        parts = parts[1:]
+    return [t for t in parts if t]
 
 
 def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[int, int], bool]:
@@ -359,7 +385,7 @@ def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[i
         match = RANGE.search(ln.text)
         if not match:
             if pending and len(ln.text) <= 120:
-                found.append(Event(*pending, _clean_label(ln.text)))
+                found += [Event(*pending, label) for label in _labels(ln.text)]
             pending = None
             continue
         y1, m1, d1, w1, y2, m2, d2, w2, only_day, w3 = match.groups()
@@ -390,10 +416,9 @@ def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[i
         if RANGE.search(rest):
             problems.append(f"한 줄에 날짜가 여러 개: {ln.text[:60]}")
             continue
-        label = _clean_label(rest)
-        pending = None if label else (start, end)
-        if label:
-            found.append(Event(start, end, label))
+        labels = _labels(rest)
+        pending = None if labels else (start, end)
+        found += [Event(start, end, label) for label in labels]
     return sorted(set(e for e in found if len(e.label) >= 2)), problems, (right, total), dated
 
 
@@ -733,11 +758,16 @@ class Collector:
             except CollectError as exc:
                 self.failed += 1
                 self._row(school, "첫 화면", f"실패: {exc}")
-            boards = {u: t for u, t in links.items() if re.search(r"공지", t) and _domain(u) == _domain(src["home"])}
+            boards = {u: k for k, u in src["notices"].items() if u} or {
+                u: t for u, t in links.items() if re.search(r"(?:학사|장학).{0,3}공지$", t) and _domain(u) == _domain(src["home"])}
             for url, text in list(boards.items())[:4]:
                 try:
                     posts = parse_board(self.fetcher.html(url), url, self.today)
-                    self._row(school, f"게시판 {text}", f"글 {len(posts)}개 읽음 {url}" + "".join(f"<br>{p.posted} {p.title}" for p in posts[:3]))
+                    self._row(school, f"게시판 {text}", f"글 {len(posts)}개 읽음 {url}" + "".join(f"<br>{p.posted} {p.title} {p.url}" for p in posts[:5]))
+                    first = next((p for p in posts if not PERSONAL.search(p.title)), None)
+                    if first:
+                        body = notice_body(self.fetcher.html(first.url), first.title)
+                        self._row(school, "본문 예", f"{len(body)}줄 " + "".join(f"<br>{t[:100]}" for t in body[:12]))
                 except CollectError as exc:
                     self._row(school, f"게시판 {text}", f"실패: {exc} {url}")
             if src.get("schedule"):

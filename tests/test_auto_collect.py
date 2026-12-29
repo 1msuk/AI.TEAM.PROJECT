@@ -67,6 +67,14 @@ def test_no_year_evidence_is_not_trusted():
     assert events and "연도를 확인" in problems[0]
 
 
+def test_yeungnam_embedded_calendar_and_daegu_multi_item_cell():
+    html = 'var calData = [{"startDt":"2026-03-03","endDt":"2026-03-03","text":"개강"},{"startDt":"2026-01-05","endDt":"2026-01-07","text":"복학_재입학원서접수"}];'
+    assert ac.parse_schedule(f"<script>{html}</script>", TODAY)[0][0].label == "복학 재입학원서접수"
+    rows = [*ROWS[:3], ("04-06 (월)", "대학▪ 제1학기 수업일수 1/3선"), ("05-18 (월) ~ 05-22 (금)", "대학▪ 여름 계절수업 수강신청▪ 제2학기 전과 신청기간")]
+    events, problems = ac.parse_schedule(page(rows), TODAY)
+    assert problems == [] and [e.label for e in events[-3:]] == ["제1학기 수업일수 1/3선", "여름 계절수업 수강신청", "제2학기 전과 신청기간"]
+
+
 # ---------- 바로 반영해도 되는지 ----------
 def check(rows=ROWS, old=(), truth=None):
     events, problems = ac.parse_schedule(page(rows), TODAY)
