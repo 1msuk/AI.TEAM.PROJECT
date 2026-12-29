@@ -121,7 +121,7 @@ select jobname, schedule, command, active from cron.job where jobname like 'coll
 | T5 | 중복 방지 | T4를 한 번 더 | `scholarships` 수가 그대로 (`select count(*) from scholarships;`) |
 | T6 | 재수집 | 인증키를 일부러 틀리게 바꾸고 수동 수집 → `select public.retry_failed_scholarship_collect();` 두세 번 | 두 번까지 `retry` 실행이 생기고 그 뒤로는 "재수집 한도" |
 | T7 | RLS | SQL: `begin; set local role anon; select count(*) from collect_runs; rollback;` | `permission denied` ✅ 12-29 확인 |
-| T8 | 자동 실행 | 한두 시간 뒤 대시보드 | 매시 7분에 `정시` 실행이 쌓임 |
+| T8 | 자동 실행 | 한두 시간 뒤 대시보드 | 매시 7분에 `정시` 실행이 쌓임 ✅ 12-29 14:07 첫 정시 실행 확인 (키를 넣기 전이라 `failed` 기록) |
 | T9 | 챗봇 연결 | "지금 신청할 수 있는 대구 장학금 있어?" | 답변 근거에 🔗 한국장학재단 학자금지원정보, 누르면 장학금 홈페이지 |
 | T10 | 끼어들지 않음 | "계명대 성적장학금 기준이 뭐야?" | 학교 자료만 근거 (외부 장학금 없음) |
 
