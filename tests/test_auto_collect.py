@@ -89,6 +89,24 @@ def test_kyungpook_and_keimyung_layouts():
         ("2026-03-03", "1학기 개강"), ("2026-03-03 ~ 2026-03-05", "수강정정"), ("2026-06-09", "노동절[5.1.]휴강에 대한 보강일")]
 
 
+def test_same_table_twice_does_not_invent_next_year():
+    """2026-12-29 실제 사고: 계명대 일정표가 페이지에 두 번 있어 2027~2028년 일정이 만들어졌다."""
+    table = [("03-03", "1학기 개강"), ("06-16~06-22", "1학기 정기시험"), ("09-01", "2학기 개강"), ("12-14~12-18", "2학기 정기시험"),
+             ("01-01", "신정"), ("02-22~02-25", "1학기 등록금 수납")]
+    once = "".join(f"<p>{d}</p><p>{t}</p>" for d, t in table)
+    html = f"<p>2026년 학사일정</p>{once}{once}<p>최종수정일 2026-09-01 챗봇 챗봇</p>"
+    events, problems = ac.parse_schedule(html, TODAY)
+    assert problems == [] and [(str(e.start), e.label) for e in events] == [
+        ("2026-03-03", "1학기 개강"), ("2026-06-16", "1학기 정기시험"), ("2026-09-01", "2학기 개강"),
+        ("2026-12-14", "2학기 정기시험"), ("2027-01-01", "신정"), ("2027-02-22", "1학기 등록금 수납")]
+
+
+def test_schedule_longer_than_a_year_is_blocked():
+    events, _ = ac.parse_schedule(page(), TODAY)
+    late = ac.Event(date(2027, 9, 1), date(2027, 9, 1), "제2학기 개강")
+    assert any("1년을 넘게" in w for w in ac.check_schedule([*events, late], [], [], verified(), TODAY))
+
+
 # ---------- 바로 반영해도 되는지 ----------
 def check(rows=ROWS, old=(), truth=None):
     events, problems = ac.parse_schedule(page(rows), TODAY)

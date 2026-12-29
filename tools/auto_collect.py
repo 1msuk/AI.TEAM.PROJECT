@@ -374,6 +374,7 @@ def _labels(text: str) -> list[str]:
     parts = [_clean_label(t) for t in re.split(r"[▪■●•]", text)]
     if len(parts) > 1 and parts[0] in ("대학", "학부", "공통", ""):
         parts = parts[1:]
+    parts = [t for t in parts if not re.search(r"최종\s*수정|챗봇|담당\s*부서|저작권|copyright", t, re.I)]   # 화면 아래 안내 문구
     # 학부생 서비스이므로 '[대학원]'으로 시작하는 일정은 넣지 않는다
     return [t for t in parts if t and not t.startswith("[대학원]")]
 
@@ -384,6 +385,19 @@ def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[i
     found: list[Event] = []
     right = total = 0
     dated = False
+    seen: dict[tuple, int] = {}
+
+    def add(first: date, last: date, label: str) -> None:
+        """계명대는 같은 일정표가 한 페이지에 두 번(화면용·휴대폰용) 있다. 2월 다음에 다시 3월이 나온다고
+        다음 해로 넘기면 발표되지 않은 1년 뒤 일정이 만들어지므로, 이미 읽은 일정이 다시 나오면 그 해로 되돌린다."""
+        nonlocal year
+        key = (label, first.month, first.day, last.month, last.day)
+        if key in seen:
+            year = seen[key]
+            return
+        seen[key] = first.year
+        found.append(Event(first, last, label))
+
     year, prev_month = base, None
     pending: tuple[date, date] | None = None
     for ln in lines:
@@ -392,7 +406,8 @@ def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[i
             match = None                                # 계명대 '노동절[5.1.]휴강에 대한 보강일'
         if not match:
             if pending and len(ln.text) <= 120:
-                found += [Event(*pending, label) for label in _labels(ln.text)]
+                for label in _labels(ln.text):
+                    add(*pending, label)
             pending = None
             continue
         y1, m1, d1, w1, y2, m2, d2, w2, only_day, w3 = match.groups()
@@ -437,7 +452,8 @@ def _read(lines: list[Line], base: int) -> tuple[list[Event], list[str], tuple[i
             continue
         labels = _labels(rest)
         pending = None if labels else (start, end)
-        found += [Event(start, end, label) for label in labels]
+        for label in labels:
+            add(start, end, label)
     return sorted(set(e for e in found if len(e.label) >= 2)), problems, (right, total), dated
 
 
@@ -518,6 +534,8 @@ def check_schedule(new: list[Event], problems: list[str], old: list[Event], veri
         why.append("지난 일정만 있음")
     why += [f"기간이 이상함: {e.when()} {e.label}" for e in new
             if e.end < e.start or (e.end - e.start).days > 200 or abs((e.start - today).days) > 550][:3]
+    if new and (max(e.start for e in new) - min(e.start for e in new)).days > 370:
+        why.append("일정이 1년을 넘게 이어짐 (같은 표를 두 번 읽어 다음 해로 넘겼을 수 있음)")
     if not any("개강" in e.label for e in new):
         why.append("개강 일정이 없음")
     truth, mine = key_dates(verified), key_dates(new)
