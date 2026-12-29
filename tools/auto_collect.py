@@ -23,7 +23,10 @@ import argparse
 import hashlib
 import json
 import re
+import ssl
+import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -31,6 +34,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import parse_qsl, urldefrag, urlencode, urljoin, urlsplit, urlunsplit
 
+import certifi
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -87,17 +91,66 @@ class Robots:
 
 
 # ---------------------------------------------------------------- 내려받기
+def complete_chain(host: str, context: ssl.SSLContext) -> bool:
+    """서버가 중간 인증서를 빠뜨렸을 때(계명대) 채워 넣는다. 인증서 검사는 끄지 않는다.
+
+    브라우저처럼 서버 인증서에 적힌 발급 기관 주소에서 중간 인증서를 받는다. 받은 것이 이미 신뢰하는
+    최상위 기관이 서명한 진짜인지 openssl로 확인한 뒤에만 쓰므로, 가짜 인증서는 여기서 걸러진다.
+    """
+    try:
+        leaf = ssl.get_server_certificate((host, 443), timeout=20)
+        info = subprocess.run(["openssl", "x509", "-noout", "-text"], input=leaf, capture_output=True, text=True, timeout=20).stdout
+        found = re.search(r"CA Issuers - URI:(http://\S+)", info)
+        if not found:
+            return False
+        raw = httpx.get(found[1], timeout=20).content
+        pem = raw.decode("ascii") if raw.startswith(b"-----") else ssl.DER_cert_to_PEM_cert(raw)
+        with tempfile.NamedTemporaryFile("w", suffix=".pem") as fh:
+            fh.write(pem)
+            fh.flush()
+            checked = subprocess.run(["openssl", "verify", "-CAfile", certifi.where(), fh.name], capture_output=True, timeout=20)
+        if checked.returncode != 0:
+            return False
+        context.load_verify_locations(cadata=pem)
+        return True
+    except (OSError, ValueError, httpx.HTTPError, subprocess.SubprocessError):
+        return False
+
+
 class Fetcher:
     """학교 서버를 배려하는 내려받기: robots.txt 확인, 요청 간격, 크기 제한, 학교 주소 밖으로는 나가지 않음."""
 
     def __init__(self, client: httpx.Client | None = None, delay_s: float = 2.0):
-        self.client = client or httpx.Client(timeout=30, headers={"User-Agent": USER_AGENT})
+        self.tls = ssl.create_default_context(cafile=certifi.where())
+        self.client = client or httpx.Client(timeout=httpx.Timeout(30, connect=20), headers={"User-Agent": USER_AGENT}, verify=self.tls)
+        self._chained: set[str] = set()
         self.delay_s = delay_s
         self._robots: dict[str, Robots | None] = {}
         self._last = 0.0
         self.why: dict[str, str] = {}
 
     def _get(self, url: str) -> httpx.Response:
+        """접속이 잠깐 안 되는 경우가 있어 연결 실패만 두 번 더 시도한다."""
+        for left in (2, 1, 0):
+            try:
+                return self._get_once(url)
+            except httpx.ConnectError as exc:
+                host = urlsplit(url).hostname or ""
+                if "CERTIFICATE_VERIFY_FAILED" in str(exc) and host not in self._chained:
+                    self._chained.add(host)
+                    if complete_chain(host, self.tls):
+                        continue
+                    raise CollectError("서버 인증서를 확인할 수 없음") from exc
+                error: httpx.HTTPError = exc
+            except httpx.ConnectTimeout as exc:
+                error = exc
+            except httpx.HTTPError as exc:
+                raise CollectError(f"접속 실패 ({type(exc).__name__})") from exc
+            if left:
+                time.sleep(self.delay_s * 3)
+        raise CollectError(f"접속 실패 ({type(error).__name__}: {str(error)[:80]})") from error
+
+    def _get_once(self, url: str) -> httpx.Response:
         wait = self.delay_s - (time.monotonic() - self._last)
         if wait > 0:
             time.sleep(wait)
@@ -110,8 +163,6 @@ class Fetcher:
                         raise CollectError("파일이 너무 큼")
             headers = {k: v for k, v in resp.headers.items() if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")}
             return httpx.Response(resp.status_code, headers=headers, content=body, request=resp.request)
-        except httpx.HTTPError as exc:
-            raise CollectError(f"접속 실패 ({type(exc).__name__}: {str(exc)[:120]})") from exc
         finally:
             self._last = time.monotonic()
 
