@@ -63,6 +63,12 @@ def test_rank_drops_closed_and_prefers_local():
     assert names.index("대구 청년 희망 장학금") < names.index("서울 미래 인재 장학금")   # 대구·경북 먼저
 
 
+def test_gyeongbuk_city_counts_as_local():
+    rows = [row(10, "서울 장학금", provider="서울시", residency="서울시 거주"),
+            row(11, "SOS 장학금", provider="영천시장학회", residency="1년 이상 영천시에 주소")]
+    assert sch.rank(rows, "지역 장학금 추천해줘", TODAY)[0]["name"] == "SOS 장학금"
+
+
 def test_rank_filters_by_condition_words():
     assert [r["name"] for r in sch.rank(ROWS, "이공계 장학금 모집하는 거 알려줘", TODAY)] == ["이공계 우수 장학금"]
     assert [r["name"] for r in sch.rank(ROWS, "다자녀 장학금 있어?", TODAY)] == ["다자녀 가정 장학금"]

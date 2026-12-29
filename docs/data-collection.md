@@ -117,13 +117,15 @@ select jobname, schedule, command, active from cron.job where jobname like 'coll
 | T1 | 단위 테스트 | `deno test supabase/functions/collect-scholarships/lib_test.ts` · `pytest` | 모두 통과 (CI도 자동 실행) |
 | T2 | 호출 권한 | SQL: `select net.http_post(url := '<project_url>/functions/v1/collect-scholarships', headers := '{"x-collector-token":"wrong"}'::jsonb);` 뒤 `select status_code from net._http_response order by id desc limit 1;` | **401**, `collect_runs`에 새 줄 없음 ✅ 12-29 확인 |
 | T3 | 키 없을 때 | 인증키를 넣기 전 `select public.request_scholarship_collect('manual');` | `collect_runs`에 `failed` + "DATA_GO_KR_SERVICE_KEY … 설정되지 않았습니다" ✅ 12-29 확인 |
-| T4 | 정상 수집 | 인증키를 넣고 대시보드 **지금 다시 수집** | 1분 안에 `success`, 받음/저장 약 1,900건 |
-| T5 | 중복 방지 | T4를 한 번 더 | `scholarships` 수가 그대로 (`select count(*) from scholarships;`) |
+| T4 | 정상 수집 | 인증키를 넣고 대시보드 **지금 다시 수집** | 1분 안에 `success`, 받음/저장 약 1,900건 ✅ 12-29 14:35 `success` 1,944건 받음·1,944건 저장, 2.5초, 호출 3번(사양 1 + 2쪽) |
+| T5 | 중복 방지 | T4를 한 번 더 | `scholarships` 수가 그대로 (`select count(*) from scholarships;`) ✅ 두 번째 수집 뒤에도 1,944건, 고유 키 1,944개 |
 | T6 | 재수집 | 인증키를 일부러 틀리게 바꾸고 수동 수집 → `select public.retry_failed_scholarship_collect();` 두세 번 | 두 번까지 `retry` 실행이 생기고 그 뒤로는 "재수집 한도" |
 | T7 | RLS | SQL: `begin; set local role anon; select count(*) from collect_runs; rollback;` | `permission denied` ✅ 12-29 확인 |
 | T8 | 자동 실행 | 한두 시간 뒤 대시보드 | 매시 7분에 `정시` 실행이 쌓임 ✅ 12-29 14:07 첫 정시 실행 확인 (키를 넣기 전이라 `failed` 기록) |
 | T9 | 챗봇 연결 | "지금 신청할 수 있는 대구 장학금 있어?" | 답변 근거에 🔗 한국장학재단 학자금지원정보, 누르면 장학금 홈페이지 |
 | T10 | 끼어들지 않음 | "계명대 성적장학금 기준이 뭐야?" | 학교 자료만 근거 (외부 장학금 없음) |
+
+참고(12-29): 1,944건 중 모집 종료일이 지나지 않은 장학금은 11건이에요(대부분 12-31 마감). 원본이 한 달에 한 번 갱신되므로 1월 초에는 모집 중 장학금이 더 줄었다가, 새 파일이 올라오면 수집기가 다음 정시 수집 때 자동으로 바꿔 받아요.
 
 ## 12. 기존 서비스에서 조회·시각화
 
