@@ -299,6 +299,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def stats(_: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
         return svc.store.stats()
 
+    @app.get("/api/admin/collector")
+    def collector_status(_: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        """외부 API 수집 현황: 최근 수집 시간·건수·24시간 성공률·오류·모집 중 장학금 (Supabase 전용)."""
+        return svc.store.collector_status()
+
+    @app.post("/api/admin/collector/run", status_code=202)
+    def collector_run(_: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        """지금 다시 수집. DB 함수가 Vault 토큰으로 Edge Function을 부른다 (결과는 잠시 뒤 수집 기록에 나타남)."""
+        try:
+            request_id = svc.store.request_collect("manual")
+        except NotImplementedError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"requested": True, "request_id": request_id}
+
     @app.get("/api/admin/logs")
     def recent_logs(limit: int = 30, _: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
         """대시보드 '최근 질문과 답변'. 사용자 ID는 빼고, 긴 숫자·이메일은 가려서 보낸다."""

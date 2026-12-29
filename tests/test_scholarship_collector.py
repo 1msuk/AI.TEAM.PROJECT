@@ -1,0 +1,203 @@
+"""외부 API 수집(한국장학재단 학자금 지원정보) 연결 (2026-12-29).
+
+수집 자체(Edge Function)는 supabase/functions/collect-scholarships/lib_test.ts(Deno)에서 시험한다.
+여기서는 서버가 수집 결과를 읽어 쓰는 부분을 본다.
+  1. 모집 중인 장학금을 묻는 질문에만 수집한 장학금을 근거로 덧붙인다
+  2. 관리자 대시보드 API: 로그인 필요, SQLite에서는 '사용 안 함', PostgreSQL에서는 수집 현황 집계
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from app import scholarships as sch
+from app.service import QAService
+from app.store import open_store
+from app.retriever import BM25Index
+
+from conftest import SAMPLE_DIR, TEST_DATABASE_URL, USER_A
+from test_general_chat import FakeLLM
+
+TODAY = datetime.now(timezone(timedelta(hours=9))).date()   # 서비스와 같은 한국 날짜
+MIGRATION = Path(__file__).resolve().parents[1] / "database" / "migrations" / "20261229_scholarship_collector.sql"
+
+
+def row(i, name, provider="대구광역시", end=TODAY + timedelta(days=10), start=TODAY - timedelta(days=5), **kw):
+    return {"id": i, "provider": provider, "name": name, "provider_type": kw.get("provider_type", "지자체"),
+            "univ_type": "4년제", "grade_type": None, "major_type": kw.get("major_type"),
+            "grade_criteria": None, "income_criteria": None, "support_detail": kw.get("support", "등록금 200만원"),
+            "special_qualification": kw.get("special"), "residency": kw.get("residency"),
+            "selection_count": "50명", "restriction": None, "documents": "재학증명서",
+            "homepage": kw.get("homepage", "https://www.daegu.go.kr/"),
+            "apply_start": start, "apply_end": end, "source_file": "20261110"}
+
+
+ROWS = [
+    row(1, "대구 청년 희망 장학금", residency="대구광역시 1년 이상 거주"),
+    row(2, "서울 미래 인재 장학금", provider="서울특별시", residency="서울시 거주"),
+    row(3, "마감된 장학금", end=TODAY - timedelta(days=1)),
+    row(4, "이공계 우수 장학금", provider="OO재단", provider_type="민간장학재단", major_type="이공계", end=TODAY + timedelta(days=3)),
+    row(5, "다자녀 가정 장학금", provider="경상북도", residency="경상북도 거주", special="다자녀 가구"),
+]
+
+
+# ---------- 1. 질문 판별과 순위 ----------
+
+@pytest.mark.parametrize("q", ["지금 신청할 수 있는 장학금 있어?", "외부 장학금 추천해줘", "대구 지역 장학금 뭐 있어?",
+                               "이공계 장학금 모집하는 거 알려줘", "재단 장학금 찾아줘"])
+def test_detects_open_scholarship_question(q):
+    assert sch.asks_open_scholarship(q)
+
+
+@pytest.mark.parametrize("q", ["계명대 성적장학금 기준이 뭐야?", "장학금 중복 수혜 돼?", "휴학 신청 기간", "국가장학금 소득분위 기준"])
+def test_school_scholarship_question_is_not_external(q):
+    assert not sch.asks_open_scholarship(q)
+
+
+def test_rank_drops_closed_and_prefers_local():
+    names = [r["name"] for r in sch.rank(ROWS, "지금 신청할 수 있는 장학금 있어?", TODAY, limit=5)]
+    assert "마감된 장학금" not in names
+    assert names.index("대구 청년 희망 장학금") < names.index("서울 미래 인재 장학금")   # 대구·경북 먼저
+
+
+def test_rank_filters_by_condition_words():
+    assert [r["name"] for r in sch.rank(ROWS, "이공계 장학금 모집하는 거 알려줘", TODAY)] == ["이공계 우수 장학금"]
+    assert [r["name"] for r in sch.rank(ROWS, "다자녀 장학금 있어?", TODAY)] == ["다자녀 가정 장학금"]
+
+
+def test_to_hit_text_and_source_url():
+    hit = sch.to_hit(ROWS[0])
+    assert hit.chunk.document_id == sch.EXTERNAL_DOC_ID and hit.chunk.chunk_id == -1
+    assert f"모집기간: {TODAY - timedelta(days=5)} ~ {TODAY + timedelta(days=10)}" in hit.chunk.text and "홈페이지: https://www.daegu.go.kr/" in hit.chunk.text
+    src = QAService._source(hit, "대구 청년 희망 장학금")
+    assert src["url"] == "https://www.daegu.go.kr/"
+    no_home = QAService._source(sch.to_hit({**ROWS[0], "homepage": None}), "")
+    assert no_home["url"] == sch.SOURCE_URL
+
+
+# ---------- 2. 질문 흐름에 붙이기 ----------
+
+class SpyLLM(FakeLLM):
+    def generate(self, question, hits):
+        self.hits, self.asked = hits, question
+        return super().generate(question, hits)
+
+
+def _service(settings, llm, rows=ROWS):
+    store = open_store(settings)
+    store.open_scholarships = lambda today: rows   # 수집 표 대신
+    svc = QAService(settings, store, BM25Index(), llm)
+    svc.ingest_school_dir(SAMPLE_DIR)
+    return svc
+
+
+def test_open_scholarship_question_gets_external_sources(settings):
+    llm = SpyLLM("모집 중인 장학금 안내입니다. [1]")
+    svc = _service(settings, llm)
+    svc.ask(USER_A, "지금 신청할 수 있는 대구 장학금 있어?", "all")
+    ext = [h for h in llm.hits if h.chunk.document_id == sch.EXTERNAL_DOC_ID]
+    assert ext and "[외부 장학금]" in ext[0].chunk.text and "한국장학재단이 공개한" in llm.asked
+    # 대시보드에서 외부 공개 자료 답변은 가리지 않는다
+    assert svc.recent_logs(1)[0]["question"] == "지금 신청할 수 있는 대구 장학금 있어?"
+
+
+def test_school_question_has_no_external_sources(settings):
+    llm = SpyLLM("x")
+    _service(settings, llm).ask(USER_A, "교내 장학금 중복 수혜 돼?", "all")
+    assert all(h.chunk.document_id != sch.EXTERNAL_DOC_ID for h in llm.hits)
+
+
+def test_school_scope_and_store_errors_skip_external(settings):
+    llm = SpyLLM("x")
+    svc = _service(settings, llm)
+    svc.ask(USER_A, "지금 신청할 수 있는 장학금 있어?", "school")
+    assert all(h.chunk.document_id != sch.EXTERNAL_DOC_ID for h in (llm.hits or []))
+
+    def boom(today):
+        raise RuntimeError("db down")
+    svc.store.open_scholarships = boom
+    svc._sch_cache = None
+    assert svc.ask(USER_A, "외부 장학금 추천해줘", "all")["mode"] != "error"
+
+
+# ---------- 3. 관리자 API ----------
+
+def test_collector_api_requires_admin(client):
+    assert client.get("/api/admin/collector").status_code == 401
+    assert client.post("/api/admin/collector/run").status_code == 401
+
+
+def test_collector_api_on_sqlite(staff, settings):
+    if settings.db_backend != "sqlite":
+        pytest.skip("SQLite 전용")
+    assert staff.get("/api/admin/collector").json()["enabled"] is False
+    assert staff.post("/api/admin/collector/run").status_code == 409
+
+
+@pytest.fixture
+def pg_with_collector():
+    if not TEST_DATABASE_URL:
+        pytest.skip("TEST_DATABASE_URL 없음")
+    import psycopg
+
+    from app.config import Settings
+    from app.pg_store import PgStore
+
+    sql = MIGRATION.read_text(encoding="utf-8")
+    tables = sql[sql.index("create table if not exists public.scholarships"):sql.index("-- 3) RLS")]
+    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
+        conn.execute("drop table if exists public.scholarships, public.collect_runs")
+        conn.execute(tables)
+    from conftest import reset_postgres
+    reset_postgres(TEST_DATABASE_URL)
+    store = PgStore(TEST_DATABASE_URL)
+    yield store, psycopg.connect(TEST_DATABASE_URL, autocommit=True)
+    store.close()
+    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
+        conn.execute("drop table if exists public.scholarships, public.collect_runs")
+
+
+def test_pg_collector_status_and_open_scholarships(pg_with_collector):
+    store, conn = pg_with_collector
+    now = datetime.now(timezone.utc)
+    for i, (status, up, err) in enumerate([("failed", 0, "HTTP 500"), ("success", 1900, None), ("partial", 1890, "검증 실패 2줄")]):
+        conn.execute("insert into collect_runs (trigger, status, started_at, finished_at, upserted, fetched, error)"
+                     " values ('cron', %s, %s, %s, %s, %s, %s)",
+                     (status, now - timedelta(hours=3 - i), now - timedelta(hours=3 - i), up, up, err))
+    today = datetime.now(timezone.utc).date()
+    for key, name, end in [("k1", "모집 중", today + timedelta(days=5)), ("k2", "마감", today - timedelta(days=1)),
+                           ("k3", "상시", None)]:
+        conn.execute("insert into scholarships (source_key, provider, name, provider_type, apply_end, source_file, raw)"
+                     " values (%s, '대구시', %s, '지자체', %s, '20261110', '{}')", (key, name, end))
+    s = store.collector_status()
+    assert s["enabled"] and s["runs"][0]["status"] == "partial" and s["runs_24h"] == 3
+    assert s["success_rate_24h"] == pytest.approx(2 / 3) and s["last_success_count"] == 1890
+    assert (s["scholarships_total"], s["scholarships_open"]) == (3, 2)
+    assert s["closing_soon"][0]["name"] == "모집 중" and s["open_by_type"] == [{"type": "지자체", "count": 2}]
+    assert sorted(r["name"] for r in store.open_scholarships(today)) == ["모집 중", "상시"]
+    # upsert: 같은 고유 키는 한 줄로 남는다
+    conn.execute("insert into scholarships (source_key, provider, name, source_file, raw) values ('k1','대구시','새 이름','20261210','{}')"
+                 " on conflict (source_key) do update set name = excluded.name")
+    assert conn.execute("select count(*), max(name) filter (where source_key='k1') from scholarships").fetchone() == (3, "새 이름")
+
+
+def test_pg_collector_status_without_tables():
+    if not TEST_DATABASE_URL:
+        pytest.skip("TEST_DATABASE_URL 없음")
+    import psycopg
+
+    from app.pg_store import PgStore
+    from conftest import reset_postgres
+
+    with psycopg.connect(TEST_DATABASE_URL, autocommit=True) as conn:
+        conn.execute("drop table if exists public.scholarships, public.collect_runs")
+    reset_postgres(TEST_DATABASE_URL)
+    store = PgStore(TEST_DATABASE_URL)
+    try:
+        assert store.collector_status() == {"enabled": False}
+        assert store.open_scholarships(date.today()) == []
+    finally:
+        store.close()

@@ -451,6 +451,7 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 | DELETE | `/api/admin/logs/{id}` | 질문 기록과 그 피드백 삭제 |
 | GET | `/api/admin/stats` | 대시보드 집계 (질문 원문은 포함하지 않음) |
 | GET | `/api/admin/logs` | 대시보드 최근 질문과 답변 |
+| GET · POST | `/api/admin/collector` · `/api/admin/collector/run` | 외부 API(한국장학재단 장학금) 수집 현황 · 지금 다시 수집 ([docs/data-collection.md](docs/data-collection.md)) |
 
 #### 질문 API 요청·응답 형식
 

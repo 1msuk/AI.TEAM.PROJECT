@@ -19,6 +19,8 @@
 | `chunks` | PDF를 잘게 나눈 조각 | 어느 문서의 몇 쪽인지, 조각 글 내용 |
 | `chat_logs` | 질문 기록 | 질문, 답변, 찾았는지 여부, 근거, 응답 시간, 프롬프트 버전 |
 | `feedback` | 답변 평가 | 어느 답변인지, 도움이 됨(1)/아쉬움(-1), 의견 |
+| `scholarships` | 외부 API로 수집한 장학금 (Supabase 전용) | 고유 키, 운영기관·상품명, 모집 기간, 원본 — `migrations/20261229_scholarship_collector.sql` |
+| `collect_runs` | 수집 기록 (Supabase 전용) | 방식, 결과, 건수, 오류, 시각 |
 
 ```
 documents ──1:N──▶ chunks          (문서 하나에 조각 여러 개)

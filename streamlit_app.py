@@ -397,7 +397,8 @@ def render_result(service: QAService, user: str, result: dict) -> None:
     badge = ('<span class="general-badge" title="학교 학사 자료를 찾아서 한 답변이 아닙니다.">'
              '💬 일반 답변 · 학교 자료 근거 없음</span>') if general else ""
     sources = "".join(
-        f'<div class="source"><b>{esc(s["file"])} · {esc(s["page"])}쪽</b><small>{esc(s["excerpt"])}</small></div>'
+        (f'<div class="source"><b>🔗 {esc(s["file"])}</b><small>{esc(s["excerpt"])}</small></div>' if s.get("url") else
+         f'<div class="source"><b>{esc(s["file"])} · {esc(s["page"])}쪽</b><small>{esc(s["excerpt"])}</small></div>')
         for s in result["sources"]
     )
     st.markdown(
