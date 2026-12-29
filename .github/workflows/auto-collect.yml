@@ -1,0 +1,119 @@
+name: 학사정보 자동 수집
+
+on:
+  schedule:
+    - cron: "17 19 * * *"   # 매일 04:17 (한국 시간)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "probe = 진단만, collect = 실제 수집"
+        type: choice
+        options: [probe, collect]
+        default: probe
+      accept:
+        description: "원본을 확인하고 검사 없이 반영할 학교 (예: 영남대)"
+        default: ""
+  push:
+    branches: [feat/auto-collect]   # 병합 전 시험. 이 브랜치에서는 진단만 한다
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-collect
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: github.event_name == 'push' || inputs.mode == 'probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install "httpx>=0.27,<1"
+      - run: python tools/auto_collect.py probe --report report.md
+      - if: always()
+        run: cat report.md >> "$GITHUB_STEP_SUMMARY"
+
+  collect:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.mode == 'collect')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ACCEPT: ${{ inputs.accept }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: 학사일정 수집
+        run: |
+          python tools/auto_collect.py schedule --report schedule.md --changed changed.txt --accept ${ACCEPT:+"$ACCEPT"}
+          cat schedule.md >> "$GITHUB_STEP_SUMMARY"
+      - name: 공지·변경 수집 (승인 전 내용이 섞이지 않게 별도 폴더에서)
+        run: |
+          git worktree add -B auto/review ../review HEAD
+          python ../review/tools/auto_collect.py review --report review.md --changed review_changed.txt
+          cat review.md >> "$GITHUB_STEP_SUMMARY"
+      - name: PDF 도구 설치
+        run: |
+          if [ -s changed.txt ] || [ -s review_changed.txt ]; then
+            sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libreoffice-writer fonts-noto-cjk
+          fi
+
+      - name: 검사를 통과한 학사일정 바로 반영
+        id: publish
+        run: |
+          [ -s changed.txt ] || exit 0
+          mapfile -t names < changed.txt
+          python tools/make_school_pdfs.py --only "${names[@]}"
+          python -m pytest -q          # 이 커밋은 CI를 거치지 않으므로 여기서 전체 테스트를 돌린다
+          git add data/schools
+          git commit -m "data: 학사일정 자동 갱신 ($(TZ=Asia/Seoul date +%F))"
+          git push origin HEAD:main
+          echo "done=true" >> "$GITHUB_OUTPUT"
+      - name: Render 다시 배포
+        if: steps.publish.outputs.done == 'true'
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then echo "::warning::RENDER_DEPLOY_HOOK이 없어 사이트에는 아직 반영되지 않았습니다"; exit 0; fi
+          curl -fsS -o /dev/null -X POST "$HOOK"
+
+      - name: 공지·변경은 승인용 PR로
+        run: |
+          cd ../review
+          [ -n "$(git status --porcelain data)" ] || exit 0
+          if [ -s "$GITHUB_WORKSPACE/review_changed.txt" ]; then
+            mapfile -t names < "$GITHUB_WORKSPACE/review_changed.txt"
+            python tools/make_school_pdfs.py --only "${names[@]}"
+          fi
+          git add data
+          git commit -m "data: 공지·출처 변경 확인 요청 ($(TZ=Asia/Seoul date +%F))"
+          git push --force origin auto/review
+          { echo "확인하고 병합하면 답변에 쓰입니다. 넣지 않을 글은 \`data/schools/src/\` 파일에서 지우고 병합하세요."; echo; cat "$GITHUB_WORKSPACE/review.md"; } > /tmp/body.md
+          if [ -n "$(gh pr list --head auto/review --state open --json number --jq '.[].number')" ]; then
+            gh pr edit auto/review --body-file /tmp/body.md
+          else
+            gh pr create --base main --head auto/review --title "학사정보 확인 요청: 공지와 출처 변경" --body-file /tmp/body.md
+          fi
+      - name: 확인이 필요한 학사일정은 이슈로
+        if: always()
+        run: |
+          [ -f schedule.md ] && grep -E "확인 필요|실패:" schedule.md > /tmp/attention.md || exit 0
+          { echo "아래 학교는 검사에 걸려 **반영하지 않았습니다**. 학교 홈페이지와 비교한 뒤, 읽은 내용이 맞으면 Actions에서 mode=collect, accept=학교이름으로 실행하세요."; echo; echo "| 학교 | 항목 | 결과 |"; echo "|---|---|---|"; cat /tmp/attention.md; } > /tmp/issue.md
+          title="학사일정 자동 수집 확인 필요"
+          number=$(gh issue list --state open --search "in:title $title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then gh issue edit "$number" --body-file /tmp/issue.md; else gh issue create --title "$title" --body-file /tmp/issue.md; fi

@@ -15,6 +15,7 @@ data/schools/src/*.txt (사람이 고치는 원문)를 읽어 data/schools/*.pdf
 사용법:
     python tools/make_school_pdfs.py            # 전체 생성
     python tools/make_school_pdfs.py --check    # 원문 형식만 검사 (LibreOffice 불필요)
+    python tools/make_school_pdfs.py --only 이름 # 그 원문만 생성 (확장자 없이, 여러 개 가능)
 """
 
 from __future__ import annotations
@@ -98,7 +99,7 @@ def page_html(doc: SourceDoc, no: int) -> str:
     return f'<html><head><meta charset="utf-8"><style>{style}</style></head><body>{"".join(parts)}</body></html>'
 
 
-def build(src_dir: Path = SRC_DIR, out_dir: Path = OUT_DIR) -> list[Path]:
+def build(src_dir: Path = SRC_DIR, out_dir: Path = OUT_DIR, only: set[str] | None = None) -> list[Path]:
     soffice = shutil.which("soffice") or shutil.which("libreoffice")
     if not soffice:
         sys.exit("LibreOffice(soffice)가 필요합니다. 설치 후 다시 실행하세요.")
@@ -109,6 +110,8 @@ def build(src_dir: Path = SRC_DIR, out_dir: Path = OUT_DIR) -> list[Path]:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         for src in sorted(src_dir.glob("*.txt")):
+            if only is not None and src.stem not in only:
+                continue
             doc = parse(src)
             writer = PdfWriter()
             # HTML 쪽 나눔은 변환기마다 다르게 처리되므로 쪽마다 PDF를 만든 뒤 합친다.
@@ -133,13 +136,14 @@ def build(src_dir: Path = SRC_DIR, out_dir: Path = OUT_DIR) -> list[Path]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="원문 형식만 검사")
+    parser.add_argument("--only", nargs="+", help="만들 원문 이름 (확장자 없이)")
     args = parser.parse_args()
     if args.check:
         for src in sorted(SRC_DIR.glob("*.txt")):
             doc = parse(src)
             print(f"OK  {src.name}  ({len(doc.pages)}쪽)")
         return
-    for path in build():
+    for path in build(only=set(args.only) if args.only else None):
         print("생성:", path.relative_to(ROOT))
 
 
