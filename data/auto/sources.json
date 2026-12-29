@@ -1,0 +1,84 @@
+{
+  "대구가톨릭대": {
+    "name": "대구가톨릭대학교",
+    "home": "https://www.cu.ac.kr/",
+    "schedule": "https://www.cu.ac.kr/life/academic/calendar",
+    "notices": {
+      "학사공지": null,
+      "장학공지": null
+    },
+    "watch": [
+      "https://www.cu.ac.kr/life/academic/affairs",
+      "https://www.cu.ac.kr/life/academic/lesson"
+    ]
+  },
+  "경북대": {
+    "name": "경북대학교",
+    "home": "https://www.knu.ac.kr/",
+    "schedule": "https://www.knu.ac.kr/wbbs/wbbs/user/yearSchedule/index.action?menu_idx=43",
+    "notices": {
+      "학사공지": "https://www.knu.ac.kr/wbbs/wbbs/bbs/btin/stdList.action?menu_idx=42"
+    },
+    "watch": [
+      "https://knu.ac.kr/wbbs/wbbs/download/2026yearSchedule.pdf",
+      "https://www.knu.ac.kr/wbbs/wbbs/contents/index.action?menu_url=edu%2Facademic03&menu_idx=44"
+    ]
+  },
+  "영남대": {
+    "name": "영남대학교",
+    "home": "https://www.yu.ac.kr/main/index.do",
+    "schedule": "https://www.yu.ac.kr/main/bachelor/calendar.do",
+    "notices": {
+      "학사공지": "https://www.yu.ac.kr/main/bachelor/bachelor-guide.do",
+      "장학공지": "https://www.yu.ac.kr/scholar/notice/notice.do"
+    },
+    "watch": [
+      "https://www.yu.ac.kr/main/bachelor/leave.do",
+      "https://www.yu.ac.kr/main/bachelor/return.do",
+      "https://www.yu.ac.kr/main/bachelor/tuition-installments.do",
+      "https://scholar.yu.ac.kr/scholar/student/student-scholarship.do"
+    ]
+  },
+  "계명대": {
+    "name": "계명대학교",
+    "home": "https://www.kmu.ac.kr/",
+    "schedule": "https://www.kmu.ac.kr/uni/main/page.jsp?mnu_uid=3373",
+    "notices": {
+      "학사공지": "https://www.kmu.ac.kr/uni/main/page.jsp?mnu_uid=144",
+      "장학공지": "https://www.kmu.ac.kr/uni/main/page.jsp?mnu_uid=145"
+    },
+    "watch": [
+      "https://haksa.kmu.ac.kr/haksa/9158/subview.do",
+      "https://haksa.kmu.ac.kr/haksa/9168/subview.do",
+      "https://haksa.kmu.ac.kr/haksa/9191/subview.do"
+    ]
+  },
+  "대구대": {
+    "name": "대구대학교",
+    "home": "https://www.daegu.ac.kr/",
+    "schedule": "https://www.daegu.ac.kr/schedule/detail?schedule_info_seq=1",
+    "notices": {},
+    "watch": [
+      "https://www.daegu.ac.kr/page/99",
+      "https://www.daegu.ac.kr/page/100",
+      "https://www.daegu.ac.kr/page/103",
+      "https://www.daegu.ac.kr/page/123",
+      "https://www.daegu.ac.kr/page/124",
+      "https://www.daegu.ac.kr/page/130"
+    ]
+  },
+  "금오공대": {
+    "name": "금오공과대학교",
+    "home": "https://www.kumoh.ac.kr/ko/index.do",
+    "schedule": "https://www.kumoh.ac.kr/ko/schedule_reg.do",
+    "notices": {
+      "학사공지": null,
+      "장학공지": null
+    },
+    "watch": [
+      "https://www.kumoh.ac.kr/ko/sub02_03_03_02.do",
+      "https://www.kumoh.ac.kr/ko/sub02_03_02_01.do",
+      "https://www.kumoh.ac.kr/ko/sub02_05_01_01.do"
+    ]
+  }
+}
