@@ -207,3 +207,17 @@ def test_pg_collector_status_without_tables():
         assert store.open_scholarships(date.today()) == []
     finally:
         store.close()
+
+
+def test_api_response_keeps_external_source_url(client):
+    """응답 형식(AskOut/SourceOut)이 url을 지우면 화면이 PDF를 열려다 실패한다 (2026-12-30 실제 발생)."""
+    svc = client.app.state.service
+    svc.generator = FakeLLM("모집 중인 장학금 안내입니다. " + "".join(f"[{i}]" for i in range(1, 9)))   # 모든 근거 인용
+    svc.store.open_scholarships = lambda today: ROWS
+    svc._sch_cache = None
+    body = client.post("/api/ask", headers={"X-User-Id": USER_A},
+                       json={"question": "지금 신청할 수 있는 대구 장학금 있어?"}).json()
+    ext = [s for s in body["sources"] if s["document_id"] == sch.EXTERNAL_DOC_ID]
+    assert ext and ext[0]["url"].startswith("https://")
+    school = [s for s in body["sources"] if s["document_id"] != sch.EXTERNAL_DOC_ID]
+    assert all(s.get("url") is None for s in school)   # 학교 PDF는 지금처럼 파일로 연다

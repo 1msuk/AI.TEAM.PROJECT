@@ -1253,7 +1253,7 @@
     card.append(body);
     for (const s of data.sources) {
       card.append(el("div", { class: "source", title: "원문 열기", role: "button", tabindex: "0", onclick: () => openSource(s), onkeydown: (e) => { if (e.key === "Enter") openSource(s); } },
-        el("b", {}, s.url ? `🔗 ${s.file}` : en ? `📄 ${s.file} · p.${s.page}` : `📄 ${s.file} · ${s.page}쪽`), el("small", {}, s.excerpt)));
+        el("b", {}, (s.url || String(s.document_id || "").startsWith("ext:")) ? `🔗 ${s.file}` : en ? `📄 ${s.file} · p.${s.page}` : `📄 ${s.file} · ${s.page}쪽`), el("small", {}, s.excerpt)));
     }
     if (en && data.sources.length) card.append(el("div", { class: "meta" }, "Sources are Korean university documents."));
     card.append(el("div", { class: "meta meta-row" },
@@ -1343,7 +1343,11 @@
   /** 근거 카드 클릭 → 원문 PDF 해당 쪽 열기 (팝업 차단을 피하려고 빈 창을 먼저 연다) */
   async function openSource(s) {
     // 외부 공개 자료(수집한 장학금)는 PDF가 없으므로 기관 홈페이지로
-    if (s.url) { window.open(s.url, "_blank", "noopener"); return; }
+    // (document_id가 'ext:'로 시작하는데 url이 없으면 서버가 주소를 빠뜨린 것: 공공데이터포털 원본 페이지로)
+    if (s.url || String(s.document_id || "").startsWith("ext:")) {
+      window.open(s.url || "https://www.data.go.kr/data/15028252/fileData.do", "_blank", "noopener");
+      return;
+    }
     const win = window.open("", "_blank");
     try {
       const res = await api(`/api/documents/${s.document_id}/file`);
