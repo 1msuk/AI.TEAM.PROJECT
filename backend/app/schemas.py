@@ -15,6 +15,8 @@ class SourceOut(BaseModel):
     file: str = Field(description="근거 파일명")
     page: int = Field(description="근거 쪽 번호 (1부터)")
     excerpt: str = Field(description="원문 일부")
+    url: str | None = Field(None, description="외부 공개 자료(수집한 장학금)일 때만: 누르면 열 기관 홈페이지. "
+                                              "이 값이 있으면 PDF가 아니므로 /api/documents/{id}/file을 부르지 않는다")
 
 
 class AiErrorOut(BaseModel):
