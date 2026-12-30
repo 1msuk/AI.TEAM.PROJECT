@@ -293,10 +293,10 @@ def test_other_ones_skip_scholarships_already_shown(settings):
     llm = SpyLLM("다른 장학금 안내입니다. [1]")
     svc = _service(settings, llm, rows=OPEN11)
     prev = ("경상북도 영주시청 귀농인 대학생 자녀 장학금 … 영천시장학회 SOS 장학금 … 박신양FUN장학회 장학생 …")
-    svc.ask(USER_A, "다른건", "all", school="대구가톨릭대",
-            history=[{"q": "장학재단에서 주는 장학금", "a": prev}])
-    first = [h.chunk.text.splitlines()[0] for h in llm.hits if h.chunk.document_id == sch.EXTERNAL_DOC_ID]
-    assert first and not any(n in " ".join(first) for n in ("귀농인", "SOS", "박신양"))
+    r = svc.ask(USER_A, "다른건", "all", school="대구가톨릭대",
+                history=[{"q": "장학재단에서 주는 장학금", "a": prev}])
+    assert r["mode"] == "grounded" and len(r["sources"]) == 3
+    assert not any(n in r["answer"] for n in ("귀농인", "SOS", "박신양"))
 
 
 @pytest.mark.parametrize("q", ["대외 장학금", "민간 장학금", "학교 밖 장학금"])
@@ -331,3 +331,60 @@ def test_outside_scholarship_expressions(q):
 @pytest.mark.parametrize("q", SCHOOL_SCHOLARSHIP_QUESTIONS)
 def test_school_scholarship_expressions_stay_with_school_pdf(q):
     assert not sch.asks_open_scholarship(q)
+
+
+# ---------- 12-30 17:13 '다른거' → 찾지 못함: AI가 풀어 쓴 문장에 결과가 갈리던 문제 ----------
+class RewriteLLM(SpyLLM):
+    """질문을 풀어 쓰면서 이미 본 장학금 이름을 넣는 AI (실제로 '찾지 못함'이 재현된 경우)."""
+    calls_made = 0
+
+    def rewrite_query(self, question, history):
+        self.calls_made += 1
+        return "귀농인 대학생 자녀 장학금, SOS 장학금 외에 신청 가능한 다른 장학금"
+
+    def generate(self, question, hits):
+        self.calls_made += 1
+        return super().generate(question, hits)
+
+
+@pytest.mark.parametrize("q,only", [
+    ("다른거", True), ("다른건", True), ("다른 장학금 더 있어?", True), ("나머지는?", True), ("더 알려줘", True),
+    ("다른 학과로 전과하려면?", False), ("다른 학교는?", False), ("다른 이공계 장학금은?", False), ("더 최신 파일 있어?", False)])
+def test_wants_only_more(q, only):
+    assert sch.wants_only_more(q) is only
+
+
+def _ask_and_remember(svc, history, q):
+    r = svc.ask(USER_A, q, "all", school="대구가톨릭대", history=history[-6:])
+    history.append({"q": q, "a": r["answer"][:800]})
+    return r
+
+
+def test_repeated_more_walks_through_all_without_ai(settings):
+    """'다른거'를 계속 눌러도 같은 장학금이 다시 나오지 않고, 다 보여 주면 끝났다고 말한다."""
+    llm = RewriteLLM("NOT_FOUND")
+    svc = _service(settings, llm, rows=OPEN11)
+    first = "영주시청 귀농인 대학생 자녀 장학금 … 영천시장학회 SOS 장학금 … 박신양FUN장학회 장학생 …"
+    history = [{"q": "지금 신청할 수 있는 장학금 있어?", "a": first}]
+    seen = []
+    r = _ask_and_remember(svc, history, "다른거")
+    while r["sources"]:
+        assert r["mode"] == "grounded" and all(s["url"] for s in r["sources"])
+        seen += [row_["name"] for row_ in OPEN11 if sch.shown_in(row_, r["answer"])]
+        r = _ask_and_remember(svc, history, "다른거")
+    assert len(seen) == len(set(seen)) == len(OPEN11) - 3
+    assert "전부" in r["answer"] and llm.calls_made == 0
+
+
+def test_more_after_other_topic_keeps_normal_flow(settings):
+    llm = SpyLLM("x")
+    svc = _service(settings, llm, rows=OPEN11)
+    svc.ask(USER_A, "다른거", "all", history=[{"q": "지금 신청할 수 있는 장학금 있어?", "a": "영천시장학회 SOS 장학금"},
+                                            {"q": "휴학 신청 기간", "a": "휴학은 학기 개시일 전까지 신청합니다."}])
+    assert "휴학 신청 기간" in llm.asked   # 마지막 주제는 휴학이므로 장학금을 꺼내지 않는다
+
+
+def test_common_name_needs_provider_to_count_as_shown():
+    fun = next(r for r in OPEN11 if r["name"] == "장학생")
+    assert not sch.shown_in(fun, "교내 근로장학생은 학기마다 선발합니다.")
+    assert sch.shown_in(fun, "박신양FUN장학회 장학생")

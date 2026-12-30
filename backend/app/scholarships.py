@@ -75,8 +75,46 @@ def shown_in(row: dict, text: str) -> bool:
     """이 장학금이 앞 답변(text)에 이미 나왔는지 (이름으로 비교)."""
     if not text:
         return False
-    core = _norm(re.sub(r"\(.*?\)", "", str(row.get("name") or "")))
-    return len(core) >= 3 and core in _norm(text)
+    hay, name = _norm(text), str(row.get("name") or "")
+    core, whole = _norm(re.sub(r"\(.*?\)", "", name)), _norm(name)
+    if len(core) < 5:   # '장학생'처럼 흔한 이름은 학교 답변에도 나오므로 운영기관 이름까지 있어야 한다
+        return bool(core) and core in hay and _norm(str(row.get("provider") or "")) in hay
+    return core in hay or whole in hay
+
+
+# "다른거", "다른 장학금 더 있어?", "나머지는?"처럼 다른 것을 달라는 말뿐인 질문인지.
+# "다른 학과로 전과하려면?"처럼 새 주제가 들어 있으면 아니다 (아래 말들을 지우고 남는 글자가 있음).
+_MORE_ONLY_RE = re.compile(
+    r"그럼|그러면|근데|혹시|이거|그거|이것|그것|말고|또\s*다른|다른|딴|더|또|나머지|그\s*외|그\s*밖|장학금|장학|종류|"
+    r"거|건|것|게|데|곳|없어|없나|없을까|없니|있어|있나|있을까|있니|있는지|알려\s*줘|알려|보여\s*줘|보여|추천해\s*줘|추천|"
+    r"말해\s*줘|찾아\s*줘|뭐|좀|줘|요|에는|에|는|은|도|를|을|로")
+
+
+def wants_only_more(question: str) -> bool:
+    return asks_more(question) and not _norm(_MORE_ONLY_RE.sub("", question or ""))
+
+
+def topic_before(turns: list[dict]) -> str | None:
+    """'다른거' 앞에서 이야기하던 장학금 질문. 외부 장학금 이야기가 아니었으면 None, 너무 앞이라 기록에 없으면 ''."""
+    for t in reversed(turns):
+        if not wants_only_more(t.get("q", "")):
+            return t.get("q", "")
+    return "" if turns else None
+
+
+def describe(row: dict) -> str:
+    """AI 없이 자료 그대로 보여 주는 장학금 한 건."""
+    end = row.get("apply_end")
+    support = " / ".join(x.strip() for x in str(row.get("support_detail") or "").split("○") if x.strip())
+    support = support.split("※")[0].strip(" /")
+    lines = [f"{row.get('provider')} {row.get('name')}",
+             f"* 모집기간: {row.get('apply_start') or '?'} ~ {end}" if end else "* 모집기간: 정보 없음(기관 공지 확인)"]
+    if support:
+        lines.append(f"* 지원내역: {support[:120]}{'…' if len(support) > 120 else ''}")
+    residency = str(row.get("residency") or "").replace("○", "").strip()
+    if residency and residency != "해당없음":
+        lines.append(f"* 지역 조건: {residency[:100]}{'…' if len(residency) > 100 else ''}")
+    return "\n".join(lines)
 
 
 def _words(question: str) -> list[str]:
