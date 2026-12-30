@@ -98,6 +98,8 @@ class Settings:
     # 관리자 계정 (admin.py 참고). ADMIN_USERS가 비어 있으면 관리자 기능이 꺼진다.
     admin_users: str = field(default_factory=lambda: os.getenv("ADMIN_USERS", ""))
     admin_secret: str | None = field(default_factory=lambda: os.getenv("ADMIN_SECRET") or None)
+    # 장학금 소식 Agent 매일 자동 실행 (GitHub Actions가 이 값으로 호출). 비어 있으면 자동 실행 주소가 꺼진다.
+    content_cron_token: str | None = field(default_factory=lambda: os.getenv("CONTENT_CRON_TOKEN") or None)
 
     # 검색 설정 (Day 10 실험에서 조정할 값)
     chunk_chars: int = field(default_factory=lambda: _env_int("CHUNK_CHARS", 400))

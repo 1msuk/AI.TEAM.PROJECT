@@ -1666,7 +1666,8 @@
       const d = await adminApi("/api/admin/content");
       $("#agent-info").textContent = `모집 중 장학금을 골라 게시글·공지 배너 문구·카드뉴스 문안을 만들어요. 승인 전에는 학생에게 보이지 않아요. `
         + `(장학금 최대 ${d.limits.max_items}개 · AI 최대 ${d.limits.max_ai_calls}번 · ${d.limits.max_seconds}초 · 하루 ${d.limits.daily_runs}번`
-        + `${d.ai ? "" : " · 지금은 AI 없이 표 형식으로 만들어요"})`;
+        + `${d.ai ? "" : " · 지금은 AI 없이 표 형식으로 만들어요"})`
+        + (d.schedule ? " 매일 오전 8시에는 자동으로 실행되고, 검사를 경고 없이 통과하면 바로 공지 배너에 게시돼요." : "");
       const pending = d.items.find((x) => x.status === "pending");
       if (pending && !$("#agent-result").dataset.fresh) $("#agent-result").replaceChildren(renderAgentPost(pending));
       $("#agent-history").replaceChildren(d.items.length ? el("details", {}, el("summary", {}, `최근 실행 ${d.items.length}건`),

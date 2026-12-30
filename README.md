@@ -358,6 +358,7 @@ Claude를 쓰려면 `LLM_PROVIDER = "anthropic"`, `ANTHROPIC_API_KEY`를 넣습�
 | `DAILY_QUESTION_LIMIT` / `DAILY_IP_LIMIT` / `DAILY_TOTAL_LIMIT` | 배포 1000 / 1000 / 1000 | 하루 질문 제한 (사용자 1명 / 같은 IP / 전체). 0이면 끔. 관리자 화면에서 바꾸면 그 값이 우선 |
 | `ADMIN_USERS` | `아이디:해시,…` | 관리자 계정 (위 설명) |
 | `ADMIN_SECRET` | (선택) | 로그인 쿠키 서명 키. 없으면 다른 비밀값으로 자동 생성 |
+| `CONTENT_CRON_TOKEN` | (선택) | 장학금 소식 Agent 매일 자동 실행 키. GitHub 저장소 Secrets에도 같은 값. 없으면 자동 실행 꺼짐 ([docs/content-agent.md](docs/content-agent.md)) |
 | `PYTHON_VERSION` | `3.12.8` | Render용 |
 
 전체 목록과 설명은 [`.env.example`](.env.example)에 있습니다. 비밀값은 저장소에 넣지 말고 Render 환경변수나 `.env`에만 둡니다.
