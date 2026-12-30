@@ -1153,7 +1153,7 @@
   $("#hero-ask").addEventListener("click", () => { q.scrollIntoView({ behavior: "smooth", block: "center" }); q.focus({ preventScroll: true }); });
 
   // 이어지는 질문용 최근 대화 (이 화면에서만 기억, 새로고침하거나 학교를 바꾸면 비움)
-  const HISTORY_TURNS = 3;
+  const HISTORY_TURNS = 6;
   const chatHistory = [];
 
   $("#ask-form").addEventListener("submit", async (e) => {

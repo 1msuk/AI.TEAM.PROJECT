@@ -8,7 +8,7 @@ import logging
 import re
 import threading
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from dataclasses import dataclass, field
@@ -220,6 +220,15 @@ class QAService:
         # "더 최신 파일 있어?", "어떤 자료 있어?": AI가 둘러대지 않도록 실제 가진 파일 목록으로 답한다.
         if scope != "mine" and asks_about_catalog(question):
             return self._fixed_reply(owner_id, scope, question, school, self._catalog_answer(school), GENERAL, started)
+
+        # 외부 장학금을 보다가 "다른거", "더 있어?": 아직 안 보여 준 장학금을 DB에서 바로 꺼내 보여 준다.
+        # AI가 질문을 풀어 쓰는 문장에 따라 이미 본 장학금이 다시 잡히거나 '찾지 못함'이 되던 문제 (12-30 '다른거').
+        if scope == "all" and history and scholarships.wants_only_more(question):
+            more = self._more_scholarships(clean_history(history, MORE_TURNS))
+            if more:
+                answer, sources, followups = more
+                return self._fixed_reply(owner_id, scope, question, school, answer,
+                                         GROUNDED if sources else GENERAL, started, sources, followups)
 
         # 근거 인용 방식은 판단 능력이 없어 엄격한 기준, AI 생성기는 후보를 넉넉히 넘기고 판단을 맡긴다.
         is_llm = self.generator.name != "extractive"
@@ -512,15 +521,16 @@ class QAService:
                 + "\n".join(f"• {name}: {n}종" for name, n in sorted(counts.items())))
 
     def _fixed_reply(self, owner_id: str, scope: str, question: str, school: str | None, answer: str, mode: str,
-                     started: float) -> dict:
+                     started: float, sources: list[dict] | None = None, followups: list[str] | None = None) -> dict:
         """AI를 부르지 않고 정해진 문장으로 답한다 (위기 안내, 부적절한 표현 안내, 올린 자료 없음)."""
         latency_ms = int((time.perf_counter() - started) * 1000)
         log_id = self.store.add_log(
-            owner_id=owner_id, scope=scope, user_input=question, ai_output=answer, found=False, sources=[],
+            owner_id=owner_id, scope=scope, user_input=question, ai_output=answer, found=bool(sources), sources=sources or [],
             latency_ms=latency_ms, prompt_version=self.settings.prompt_version, generator="rule", verified=None,
             error=None, answer_mode=mode, school=school or None,
         )
-        return {"answer": answer, "sources": [], "found": False, "mode": mode, "school": school or None,
+        return {"answer": answer, "sources": sources or [], "found": bool(sources), "mode": mode,
+                "school": school or None, "followups": followups or [],
                 "lang": "en" if is_english(question) else "ko", "log_id": log_id, "latency_ms": latency_ms,
                 "prompt_version": self.settings.prompt_version}
 
@@ -612,13 +622,8 @@ class QAService:
                                                 h.chunk.page, text), h.score, h.coverage))
         return pages
 
-    def _external_scholarship_hits(self, question: str, scope: str, turns: list[dict] | None = None) -> list[SearchHit]:
-        """전체 범위에서 모집 중인 장학금을 묻거나 수집한 장학금을 이름으로 물으면, 맞는 것 최대 3개.
-
-        DB 조회는 10분마다 한 번. 이름으로 묻는 질문은 주로 '이어서 물어보기' 버튼에서 온다.
-        """
-        if scope != "all":
-            return []
+    def _open_scholarships(self) -> tuple[list[dict], date]:
+        """모집 중인 외부 장학금과 오늘 날짜 (DB 조회는 10분마다 한 번)."""
         today = datetime.now(KST).date()
         cached = self._sch_cache
         if not cached or cached[0] != today or time.monotonic() - cached[1] > 600:
@@ -628,12 +633,50 @@ class QAService:
                 log.warning("수집한 장학금을 읽지 못함: %s", exc)
                 rows = []
             self._sch_cache = cached = (today, time.monotonic(), rows)
-        rows = cached[2]
+        return cached[2], today
+
+    def _more_scholarships(self, turns: list[dict]) -> tuple[str, list[dict], list[str]] | None:
+        """앞에서 외부 장학금을 이야기했으면 (답변, 근거, 추천 질문). 다른 주제였으면 None (원래 흐름으로)."""
+        topic = scholarships.topic_before(turns)
+        if topic is None:
+            return None
+        rows, today = self._open_scholarships()
+        shown = "\n".join(t["a"] for t in turns)
+        seen = [r for r in rows if scholarships.shown_in(r, shown)]
+        about = scholarships.asks_open_scholarship(topic) or bool(scholarships.mentioned(rows, topic))
+        if not seen or (topic and not about):
+            return None
+        left = [r for r in rows if not scholarships.shown_in(r, shown)]
+        picked = scholarships.rank(left, topic, today)
+        note = ""
+        if not picked and left:   # "이공계 장학금" 다음의 "다른거"인데 조건에 맞는 게 더 없음
+            picked, note = scholarships.rank(left, "", today), "조건에 맞는 장학금은 앞에서 보여 드린 게 전부예요. "
+        if not picked:
+            return ("지금 모집 중인 외부 장학금은 앞에서 보여 드린 게 전부예요. 자료는 한국장학재단이 새 목록을 올리면 "
+                    "자동으로 바뀌어요. 교내 장학금이 궁금하면 \"교내 장학금 종류는?\"이라고 물어봐 주세요."), [], []
+        rest = len(left) - len(picked)
+        answer = (note + "아직 안 보여 드린 모집 중 장학금이에요.\n\n"
+                  + "\n\n".join(scholarships.describe(r) for r in picked)
+                  + "\n\n신청 전에 운영기관 홈페이지에서 최신 공고를 꼭 확인하세요."
+                  + (f" 이 밖에 {rest}건이 더 있어요." if rest else ""))
+        sources = [self._source(scholarships.to_hit(r), str(r.get("name") or "")) for r in picked]
+        return answer, sources, (["다른 장학금 더 있어?"] if rest else [])
+
+    def _external_scholarship_hits(self, question: str, scope: str, turns: list[dict] | None = None) -> list[SearchHit]:
+        """전체 범위에서 모집 중인 장학금을 묻거나 수집한 장학금을 이름으로 물으면, 맞는 것 최대 3개.
+
+        DB 조회는 10분마다 한 번. 이름으로 묻는 질문은 주로 '이어서 물어보기' 버튼에서 온다.
+        """
+        if scope != "all":
+            return []
+        rows, today = self._open_scholarships()
+        # "다른 이공계 장학금은?": 앞 답변에서 이미 보여 준 장학금은 빼고 찾는다
+        if turns and scholarships.asks_more(question):
+            shown = "\n".join(t.get("a", "") for t in turns)
+            rows = [r for r in rows if not scholarships.shown_in(r, shown)]
         picked = scholarships.mentioned(rows, question)
         if not picked and scholarships.asks_open_scholarship(question):
-            # "다른건", "더 있어?": 앞 답변에서 이미 보여 준 장학금은 빼고 다음 것을 보여 준다
-            shown = " ".join(t.get("a", "") for t in (turns or [])) if scholarships.asks_more(question) else ""
-            picked = scholarships.rank([r for r in rows if not scholarships.shown_in(r, shown)], question, today)
+            picked = scholarships.rank(rows, question, today)
         return [scholarships.to_hit(r) for r in picked]
 
     @staticmethod
@@ -702,7 +745,8 @@ def ai_error_info(code: str, english: bool = False) -> dict:
     return {"code": code, "message": en if english else ko, "retryable": retryable}
 
 
-HISTORY_TURNS = 3          # 맥락으로 쓰는 최근 대화 수
+HISTORY_TURNS = 3          # AI에게 맥락으로 넘기는 최근 대화 수
+MORE_TURNS = 6             # "다른거"에서 이미 보여 준 장학금을 확인할 때 보는 대화 수 (화면이 최대 6개를 보냄)
 HISTORY_ANSWER_CHARS = 800  # 앞 답변은 앞부분만 (장학금 3개 목록이 다 들어갈 만큼)
 
 # 앞 대화에 기대는 질문의 표시: 지시어, '아까', '~거는?', '~도?', 짧은 되묻기
@@ -746,8 +790,8 @@ def is_follow_up(question: str) -> bool:
     return bool(_FOLLOW_UP_RE.search((question or "").strip()))
 
 
-def clean_history(history: list[dict] | None) -> list[dict]:
-    """화면이 보낸 대화 기록을 최근 HISTORY_TURNS개, 길이 제한한 {q, a} 목록으로 정리한다."""
+def clean_history(history: list[dict] | None, limit: int = HISTORY_TURNS) -> list[dict]:
+    """화면이 보낸 대화 기록을 최근 limit개, 길이 제한한 {q, a} 목록으로 정리한다."""
     turns = []
     for t in history or []:
         if not isinstance(t, dict):
@@ -756,7 +800,7 @@ def clean_history(history: list[dict] | None) -> list[dict]:
         a = str(t.get("a") or "").strip()[:HISTORY_ANSWER_CHARS]
         if q:
             turns.append({"q": q, "a": a})
-    return turns[-HISTORY_TURNS:]
+    return turns[-limit:]
 
 
 # 외부 장학금 근거를 붙였을 때 AI에게 덧붙이는 지시

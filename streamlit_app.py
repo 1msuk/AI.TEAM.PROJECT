@@ -327,13 +327,13 @@ def run_ask(service: QAService, user: str, question: str, scope: str, school: st
         with st.spinner("자료에서 근거를 찾는 중입니다..."):
             history = st.session_state.setdefault("history", [])
             result = service.ask(user, question, scope, school, limit=True, client_ip=_client_ip(),
-                                 history=history[-3:])
+                                 history=history[-6:])
             st.session_state["result"] = result
             st.session_state["asked"] = question.strip()
-            # 이어지는 질문("27년도거는?")을 이해하도록 최근 3개 대화를 기억한다. 상담·표현 안내는 빼고.
+            # 이어지는 질문("27년도거는?")을 이해하도록 최근 6개 대화를 기억한다. 상담·표현 안내는 빼고.
             if result.get("mode") not in ("crisis", "moderated", "error"):
                 history.append({"q": question.strip(), "a": (result.get("answer") or "")[:800]})
-                del history[:-3]
+                del history[:-6]
         if result.get("school") and result["school"] != school:
             st.session_state["school_switch"] = result["school"]
             st.rerun()  # 선택 상자에 바뀐 학교를 보여 주기 위해 다시 그린다
