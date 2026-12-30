@@ -455,7 +455,7 @@
   .news-link:hover { text-decoration: underline; }
   html[data-theme="dark"] .notice-more { background: #e0e7ff; color: #312e81; }
 
-  /* 광고 자리 (초안). 주소에 ?ads=preview 를 붙였을 때만 보인다. 실제 광고 코드는 아직 없음 */
+  /* 광고 자리 (자리만 잡아 둠). 실제 광고 코드는 아직 없음 - 붙일 때 각 .ad-slot 안에 넣는다 */
   .ad-slot { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
     border: 1.5px dashed #cbd5e1; border-radius: var(--radius); background: repeating-linear-gradient(135deg, transparent 0 10px, rgba(148,163,184,.08) 10px 20px);
     color: var(--muted); text-align: center; font-size: 13px; }
@@ -657,7 +657,7 @@
         <p class="disclaimer">답변은 올라온 자료를 기준으로 만들어집니다. 등록금 납부, 신청 마감처럼 중요한 일정은 학교 공지에서 한 번 더 확인하세요.</p>
 
         <!-- 광고 A (초안): 300×250. 실제 광고 코드는 이 div 안에 넣는다 -->
-        <div class="ad-slot ad-rect" data-ad="side" hidden aria-label="광고">
+        <div class="ad-slot ad-rect" data-ad="side" aria-label="광고">
           <span class="ad-label">광고</span>
           <b>광고 자리 A · 300×250</b>
           <span>예: 토익·자격증·교재 광고</span>
@@ -709,7 +709,7 @@
     </div>
 
     <!-- 광고 B (초안): 728×90, 모바일 320×100 -->
-    <div class="ad-slot ad-banner" data-ad="docs" hidden aria-label="광고">
+    <div class="ad-slot ad-banner" data-ad="docs" aria-label="광고">
       <span class="ad-label">광고</span>
       <b>광고 자리 B · 728×90 (모바일 320×100)</b>
       <span>예: 노트북·태블릿·학습 도구 광고</span>
@@ -827,7 +827,7 @@
     </details>
   </section>
   <!-- 광고 C (초안): 질문·자료 화면 맨 아래. 대시보드·관리자 화면에선 숨김 -->
-  <div class="ad-slot ad-footer" data-ad="footer" hidden aria-label="광고">
+  <div class="ad-slot ad-footer" data-ad="footer" aria-label="광고">
     <span class="ad-label">광고</span>
     <b>광고 자리 C · 728×90 (모바일 320×100)</b>
     <span>예: 대학생 할인·통신사·금융 광고</span>
@@ -1781,11 +1781,6 @@
     } catch { /* 공지는 없어도 서비스는 그대로 */ }
   }
   loadNotice();
-
-  // 광고 자리 미리보기 (초안): ?ads=preview 일 때만 표시. 평소에는 아무것도 바뀌지 않는다
-  if (new URLSearchParams(location.search).get("ads") === "preview") {
-    document.querySelectorAll(".ad-slot").forEach((x) => { x.hidden = false; });
-  }
 
   // ---------- 장학금 소식 창 (공지 배너에서 열기) ----------
   async function openNews(id) {
