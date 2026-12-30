@@ -26,7 +26,9 @@ _ASK_RE = re.compile(
 # 조건이 아닌 말(묻는 방식·동사): 이 말로 시작하는 낱말은 검색 조건에서 뺀다 ("신청할", "있어?", "알려줘" …)
 _STOP_PREFIX = ("장학", "신청", "가능", "지금", "현재", "요즘", "있", "알려", "추천", "어떤", "어느", "받", "모집", "중인",
                 "하는", "할", "외부", "교외", "찾", "뭐", "무슨", "좀", "내가", "제가", "저는", "나는", "이번", "언제",
-                "마감", "기간", "정보", "목록", "보여", "지역", "학생", "대학생", "우리")
+                "마감", "기간", "정보", "목록", "보여", "지역", "학생", "대학생", "우리",
+                # '재단에서 주는 장학금'의 재단은 조건이 아니라 '교외 장학금'이라는 뜻 (이름에 재단이 든 것만 고르면 엉뚱해짐)
+                "재단", "기관", "단체", "주는", "다른", "딴", "나머지", "말고", "외에", "밖에")
 # 우리 서비스의 6개 대학은 모두 대구·경북이라, 지역 조건이 대구·경북인 장학금을 앞에 둔다
 _LOCAL_RE = re.compile(
     r"대구|경북|경상북도|포항|경주|김천|안동|구미|영주|영천|상주|문경|경산|의성|청송|영양|영덕|청도|고령|성주|칠곡|"
@@ -37,11 +39,31 @@ def asks_open_scholarship(question: str) -> bool:
     return bool(_ASK_RE.search(question or ""))
 
 
+# "대학장학금말고", "교내 말고": '말고' 앞의 말은 원하지 않는 것이라 조건 낱말에서 뺀다
+_NOT_RE = re.compile(r"\S+\s*말고")
+# 다른 것을 더 보여 달라는 말
+_MORE_RE = re.compile(r"다른|딴|더\s*(있|없|알려|보여|추천)|또\s*(있|없|뭐)|나머지|그\s*외|그\s*밖")
+# 대출·학자금을 묻지 않으면 장학금(상품구분 '장학금')을 먼저
+_LOAN_RE = re.compile(r"대출|학자금|융자|생활비")
+
+
+def asks_more(question: str) -> bool:
+    return bool(_MORE_RE.search(question or ""))
+
+
+def shown_in(row: dict, text: str) -> bool:
+    """이 장학금이 앞 답변(text)에 이미 나왔는지 (이름으로 비교)."""
+    if not text:
+        return False
+    core = _norm(re.sub(r"\(.*?\)", "", str(row.get("name") or "")))
+    return len(core) >= 3 and core in _norm(text)
+
+
 def _words(question: str) -> list[str]:
-    words = re.findall(r"[가-힣A-Za-z0-9]{2,}", question or "")
+    words = re.findall(r"[가-힣A-Za-z0-9]{2,}", _NOT_RE.sub(" ", question or ""))
     out = []
     for w in words:
-        w = re.sub(r"(은|는|이|가|을|를|에|의|도|로|으로|에서|이랑|하고|요)$", "", w)
+        w = re.sub(r"(은|는|이|가|을|를|에|의|도|로|으로|에서|이랑|하고|요|말고)$", "", w)
         # 학교 이름("계명대")은 조건이 아니다: 6개 대학이 모두 대구·경북이라 지역 가산점으로 이미 반영된다
         if len(w) >= 2 and not w.startswith(_STOP_PREFIX) and not detect_school(w):
             out.append(w)
@@ -94,6 +116,7 @@ def is_open(row: dict, today: date) -> bool:
 def rank(rows: list[dict], question: str, today: date, limit: int = 3) -> list[dict]:
     """질문 낱말이 많이 겹치고, 대구·경북 장학금이고, 마감이 가까운 순."""
     words = _words(question)
+    want_loan = bool(_LOAN_RE.search(question or ""))
     scored = []
     for r in rows:
         if not is_open(r, today):
@@ -107,7 +130,8 @@ def rank(rows: list[dict], question: str, today: date, limit: int = 3) -> list[d
         local = 1 if _LOCAL_RE.search(f"{r.get('residency') or ''} {r.get('provider') or ''}") else 0
         started = r.get("apply_start") is None or r["apply_start"] <= today
         end = r.get("apply_end") or date.max
-        scored.append(((-match, -local, not started, end), r))
+        kind_off = (r.get("product_type") == "학자금") != want_loan   # 장학금을 물었는데 대출이면 뒤로
+        scored.append(((kind_off, -match, -local, not started, end), r))
     scored.sort(key=lambda x: x[0])
     return [r for _, r in scored[:limit]]
 

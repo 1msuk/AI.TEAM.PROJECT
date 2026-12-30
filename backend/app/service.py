@@ -247,7 +247,8 @@ class QAService:
         turns = clean_history(history)
         safe_turns = redact_turns(turns, keep)   # 앞 대화도 AI로 보내기 전에 가린다
         rewritten = None
-        if turns and not english and is_follow_up(question):
+        # 앞 대화가 있을 때 아주 짧은 질문("다른건", "왜?")도 이어지는 질문으로 본다
+        if turns and not english and (is_follow_up(question) or len(re.sub(r"\s", "", question)) <= 4):
             rewrite = getattr(self.generator, "rewrite_query", None)
             if rewrite:
                 try:
@@ -298,7 +299,9 @@ class QAService:
         if is_llm:
             relevant = self._expand_to_pages(relevant)
         # "지금 신청할 수 있는 장학금 있어?": 외부 API로 수집한 모집 중 장학금을 학교 자료 뒤에 최대 3개 덧붙인다
-        external = self._external_scholarship_hits(question, scope)
+        # 이어지는 질문이면 풀어 쓴 검색어("재단에서 주는 다른 장학금")까지 함께 본다
+        external = self._external_scholarship_hits(
+            question if search_query == question else f"{question} {search_query}", scope, turns)
         if external:
             relevant = relevant + external
             ask_text += EXTERNAL_DIRECTIVE
@@ -609,7 +612,7 @@ class QAService:
                                                 h.chunk.page, text), h.score, h.coverage))
         return pages
 
-    def _external_scholarship_hits(self, question: str, scope: str) -> list[SearchHit]:
+    def _external_scholarship_hits(self, question: str, scope: str, turns: list[dict] | None = None) -> list[SearchHit]:
         """전체 범위에서 모집 중인 장학금을 묻거나 수집한 장학금을 이름으로 물으면, 맞는 것 최대 3개.
 
         DB 조회는 10분마다 한 번. 이름으로 묻는 질문은 주로 '이어서 물어보기' 버튼에서 온다.
@@ -628,7 +631,9 @@ class QAService:
         rows = cached[2]
         picked = scholarships.mentioned(rows, question)
         if not picked and scholarships.asks_open_scholarship(question):
-            picked = scholarships.rank(rows, question, today)
+            # "다른건", "더 있어?": 앞 답변에서 이미 보여 준 장학금은 빼고 다음 것을 보여 준다
+            shown = " ".join(t.get("a", "") for t in (turns or [])) if scholarships.asks_more(question) else ""
+            picked = scholarships.rank([r for r in rows if not scholarships.shown_in(r, shown)], question, today)
         return [scholarships.to_hit(r) for r in picked]
 
     @staticmethod
@@ -698,11 +703,12 @@ def ai_error_info(code: str, english: bool = False) -> dict:
 
 
 HISTORY_TURNS = 3          # 맥락으로 쓰는 최근 대화 수
-HISTORY_ANSWER_CHARS = 300  # 앞 답변은 앞부분만
+HISTORY_ANSWER_CHARS = 800  # 앞 답변은 앞부분만 (장학금 3개 목록이 다 들어갈 만큼)
 
 # 앞 대화에 기대는 질문의 표시: 지시어, '아까', '~거는?', '~도?', 짧은 되묻기
 _FOLLOW_UP_RE = re.compile(
     r"^(근데|그럼|그러면|그러니까|그리고|그건|그거|그것|저거|그때|거기|또|아니)\b|^(그|저)\s|"
+    r"^(다른|딴|나머지|그\s*외|그\s*밖)|^(더|또)\s*(있|없|알려|보여|추천|말해|뭐)|"   # "다른건", "더 있어?", "나머지는?" (2026-12-30: '다른건'이 전공 안내로 샌 문제)
     r"아까|방금|위에서|그거|그건|그것|저거|거기서|그 ?(파일|자료|기간|날짜|학교|장학금|조건)|"
     r"\S+(거|것)(는|은|도)\s*[?？]?\s*$|"
     r"\S+거는|\S+것도|"
