@@ -103,6 +103,16 @@ def test_select_items_prefer_condition_first_and_limit():
     assert items[0]["name"] == "전국 다자녀 장학"
 
 
+def test_dates_show_year_when_different_from_today():
+    """12-30 실제 실행: 시작일이 2025-12-24인 장학금이 '12월 24일(수)'로만 보여 올해로 오해할 수 있었다."""
+    it = ca.item_view(row("y", name="SOS", start=date(2025, 12, 24), end=date(2026, 12, 31)), TODAY)
+    assert it["start_text"] == "2025년 12월 24일(수)" and it["deadline_text"] == "12월 31일(목)"
+    nxt = ca.item_view(row("z", name="내년", start=date(2026, 12, 1), end=date(2027, 1, 15)), TODAY)
+    assert nxt["start_text"] == "12월 1일(화)" and nxt["deadline_text"] == "2027년 1월 15일(금)"
+    facts = ca.allowed_facts(row("y", name="SOS", start=date(2025, 12, 24)), TODAY)
+    assert ca.check_facts("2025년 12월 24일부터 신청", facts) == []   # 연도가 붙어도 사실 대조는 통과
+
+
 # ---------- 도구 3: 사실 대조 ----------
 def test_check_facts_catches_invented_values():
     facts = ca.allowed_facts(ROWS[0], TODAY)

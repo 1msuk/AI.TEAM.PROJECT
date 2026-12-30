@@ -118,8 +118,10 @@ def select_items(rows: list[dict], today: date, prefer: list[str] | None = None,
     return [dict(r, _region=reg) for _, r, reg in picked[:limit]], {k: v for k, v in dropped.items() if v}
 
 
-def _md(d: date) -> str:
-    return f"{d.month}월 {d.day}일({WEEKDAYS[d.weekday()]})"
+def _md(d: date, today: date | None = None) -> str:
+    """'12월 31일(목)'. 기준 날짜와 연도가 다르면 연도를 붙인다 ('2025년 12월 24일(수)') - 12-30 실제 실행에서 발견."""
+    year = f"{d.year}년 " if today and d.year != today.year else ""
+    return f"{year}{d.month}월 {d.day}일({WEEKDAYS[d.weekday()]})"
 
 
 def item_view(row: dict, today: date) -> dict:
@@ -133,7 +135,7 @@ def item_view(row: dict, today: date) -> dict:
         "support": str(row.get("support_detail") or "").strip()[:300],
         "residency": str(row.get("residency") or "").strip()[:100], "region": row.get("_region", ""),
         "apply_start": start.isoformat() if start else None, "apply_end": end.isoformat(),
-        "start_text": _md(start) if start else "", "deadline_text": _md(end), "dday": (end - today).days,
+        "start_text": _md(start, today) if start else "", "deadline_text": _md(end, today), "dday": (end - today).days,
         "homepage": str(row.get("homepage") or "").strip(), "source_file": str(row.get("source_file") or ""),
     }
 
