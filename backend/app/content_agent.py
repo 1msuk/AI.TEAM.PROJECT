@@ -569,7 +569,8 @@ def daily_run(svc, writer, *, now: datetime | None = None) -> dict:
     if ok and not admin_notice:
         try:
             approve(svc, result["id"], SCHEDULE_ADMIN)
-            summary.update(status="published", action="published", banner=payload.get("banner"))
+            summary.update(status="published", action="published", banner=payload.get("banner"),
+                           message=f"장학금 {summary['item_count']}개로 콘텐츠를 만들어 검사를 통과했고, 공지 배너에 게시했어요.")
             log.info("자동 실행: 콘텐츠 #%s 게시", result["id"])
             return summary
         except Exception as exc:  # noqa: BLE001 - 게시 실패는 승인 대기로 남긴다
