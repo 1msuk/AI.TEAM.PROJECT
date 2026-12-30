@@ -402,6 +402,7 @@ def test_cron_turns_off_expired_agent_banner(cron):
     day1 = datetime(2027, 3, 2, 0, 0, tzinfo=timezone.utc)                 # 한국 3월 2일 오전 9시
     svc.store.open_scholarships = lambda today: [row("a", name="짧은 장학", start=date(2027, 3, 1),
                                                      end=date(2027, 3, 3))]
+    svc.store.collector_status = lambda: {"last_success_at": day1.isoformat()}   # 그날 수집 성공
     first = ca.daily_run(svc, None, now=day1)
     assert first["action"] == "published" and svc.notice()["enabled"]
     # 다음 날: 검사 경고가 생겨 새 글은 게시 못 함 → 기존 배너 장학금이 아직 모집 중이면 유지
