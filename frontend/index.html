@@ -455,6 +455,25 @@
   .news-link:hover { text-decoration: underline; }
   html[data-theme="dark"] .notice-more { background: #e0e7ff; color: #312e81; }
 
+  /* 광고 자리 (초안). 주소에 ?ads=preview 를 붙였을 때만 보인다. 실제 광고 코드는 아직 없음 */
+  .ad-slot { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    border: 1.5px dashed #cbd5e1; border-radius: var(--radius); background: repeating-linear-gradient(135deg, transparent 0 10px, rgba(148,163,184,.08) 10px 20px);
+    color: var(--muted); text-align: center; font-size: 13px; }
+  .ad-slot[hidden] { display: none; }
+  .ad-slot .ad-label { position: absolute; top: 8px; left: 10px; font-size: 11px; font-weight: 700; letter-spacing: .02em; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; background: var(--card); }
+  .ad-slot b { font-size: 14px; color: var(--text); }
+  .ad-rect { width: 300px; height: 250px; align-self: center; }                           /* A: 질문 화면 오른쪽 300×250 */
+  .ad-banner { width: 100%; max-width: 728px; height: 90px; margin: 20px auto 0; }      /* B: 자료 화면 아래 728×90 */
+  .ad-footer { max-width: 728px; height: 90px; margin: 28px auto 0; }                    /* C: 푸터 위 728×90 */
+  body:has(#tab-stats.active) .ad-footer, body:has(#tab-admin.active) .ad-footer,
+  body:has(#tab-docs.active) .ad-footer { display: none; }   /* 관리자 화면엔 광고 없음, 자료 화면은 B 하나만 */
+  @media (max-width: 860px) { .ad-footer { display: none; } }   /* 한 줄 화면에선 A가 이미 맨 아래라 C는 빼서 광고가 붙어 나오지 않게 */
+  @media (max-width: 760px) {
+    .ad-banner { max-width: 320px; height: 100px; }                                     /* 모바일 320×100 */
+  }
+  html[data-theme="dark"] .ad-slot { border-color: #475569; }
+
   html[data-theme="dark"] {
     color-scheme: dark;
     --bg: #0b1120; --card: #131c2e; --text: #e5e9f2; --muted: #94a3b8; --line: #26324a;
@@ -636,6 +655,13 @@
         </div>
 
         <p class="disclaimer">답변은 올라온 자료를 기준으로 만들어집니다. 등록금 납부, 신청 마감처럼 중요한 일정은 학교 공지에서 한 번 더 확인하세요.</p>
+
+        <!-- 광고 A (초안): 300×250. 실제 광고 코드는 이 div 안에 넣는다 -->
+        <div class="ad-slot ad-rect" data-ad="side" hidden aria-label="광고">
+          <span class="ad-label">광고</span>
+          <b>광고 자리 A · 300×250</b>
+          <span>예: 토익·자격증·교재 광고</span>
+        </div>
       </aside>
     </div>
   </section>
@@ -680,6 +706,13 @@
         </div>
         <div id="doc-list"></div>
       </div>
+    </div>
+
+    <!-- 광고 B (초안): 728×90, 모바일 320×100 -->
+    <div class="ad-slot ad-banner" data-ad="docs" hidden aria-label="광고">
+      <span class="ad-label">광고</span>
+      <b>광고 자리 B · 728×90 (모바일 320×100)</b>
+      <span>예: 노트북·태블릿·학습 도구 광고</span>
     </div>
   </section>
 
@@ -793,6 +826,12 @@
       </form>
     </details>
   </section>
+  <!-- 광고 C (초안): 질문·자료 화면 맨 아래. 대시보드·관리자 화면에선 숨김 -->
+  <div class="ad-slot ad-footer" data-ad="footer" hidden aria-label="광고">
+    <span class="ad-label">광고</span>
+    <b>광고 자리 C · 728×90 (모바일 320×100)</b>
+    <span>예: 대학생 할인·통신사·금융 광고</span>
+  </div>
 </main>
 
 <!-- ============================================================================
@@ -1742,6 +1781,11 @@
     } catch { /* 공지는 없어도 서비스는 그대로 */ }
   }
   loadNotice();
+
+  // 광고 자리 미리보기 (초안): ?ads=preview 일 때만 표시. 평소에는 아무것도 바뀌지 않는다
+  if (new URLSearchParams(location.search).get("ads") === "preview") {
+    document.querySelectorAll(".ad-slot").forEach((x) => { x.hidden = false; });
+  }
 
   // ---------- 장학금 소식 창 (공지 배너에서 열기) ----------
   async function openNews(id) {
