@@ -86,6 +86,23 @@ def stats_dict(*, total, found, general, errors, avg_ms, p95, fb_total, fb_up, d
     }
 
 
+CONTENT_STATUSES = ("pending", "published", "rejected", "skipped", "failed")
+
+
+def content_post_dict(post_id, created_at, created_by, trigger, status, mode, item_count, payload_json, trace_json,
+                      decided_at, decided_by, decision_note) -> dict:
+    """콘텐츠 제작 Agent 결과 한 줄 (관리자 화면 '장학금 소식 Agent'). 두 저장소가 같은 모양을 돌려준다."""
+    import json as _json
+
+    iso = lambda v: v.isoformat(timespec="seconds") if hasattr(v, "isoformat") else v  # noqa: E731
+    return {
+        "id": post_id, "created_at": iso(created_at), "created_by": created_by, "trigger": trigger,
+        "status": status, "mode": mode, "item_count": int(item_count or 0),
+        "payload": _json.loads(payload_json or "{}"), "trace": _json.loads(trace_json or "[]"),
+        "decided_at": iso(decided_at), "decided_by": decided_by, "decision_note": decision_note,
+    }
+
+
 class StoreAPI(Protocol):
     """저장소가 갖춰야 할 메서드 목록. service.py는 이것만 쓴다 (SQLite인지 PostgreSQL인지 모름)."""
 
@@ -117,6 +134,14 @@ class StoreAPI(Protocol):
     def delete_log(self, log_id: int) -> bool: ...
     def recent_logs(self, limit: int = 30) -> list[dict]: ...
     def stats(self, days: int = 7) -> dict: ...
+
+    # 콘텐츠 제작 Agent (장학금 소식, 12-30). 결과 모양: content_post_dict
+    def add_content_post(self, *, created_by: str, trigger: str, status: str, mode: str, item_count: int,
+                         payload: dict, trace: list[dict]) -> int: ...
+    def list_content_posts(self, limit: int = 10) -> list[dict]: ...
+    def get_content_post(self, post_id: int) -> dict | None: ...
+    def decide_content_post(self, post_id: int, status: str, decided_by: str, note: str | None) -> bool: ...
+    def count_content_runs_since(self, since: datetime, trigger: str | None = None) -> int: ...
 
     def close(self) -> None: ...
 

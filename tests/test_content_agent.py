@@ -1,0 +1,276 @@
+"""장학금 소식 콘텐츠 제작 Agent (12-30): DAY 11 활동지의 목표·도구·실행 시나리오·성공/종료 조건을 확인한다.
+
+시나리오 번호는 docs/content-agent.md의 '테스트 시나리오' 표와 같다.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timezone
+
+import pytest
+
+from app import content_agent as ca
+from app.llm import GenerationError
+
+TODAY = date(2026, 12, 28)
+NOW = datetime(2026, 12, 28, 3, 0, tzinfo=timezone.utc)   # 한국 시각 12-28 12:00
+
+
+def row(key, *, name, provider="재단", residency="", support="학기당 200만원 지원", end=date(2026, 12, 31),
+        start=date(2026, 12, 1), homepage="https://example.kr", major=""):
+    return {"id": key, "provider": provider, "name": name, "univ_type": "대학생", "grade_type": "",
+            "major_type": major, "special_qualification": "", "residency": residency, "support_detail": support,
+            "homepage": homepage, "apply_start": start, "apply_end": end, "source_file": "2026-11"}
+
+
+ROWS = [
+    row("a", name="대구 청년 장학", provider="대구광역시", residency="대구광역시 거주", support="학기당 200만원",
+        end=date(2026, 12, 31), major="이공계"),
+    row("b", name="전국 다자녀 장학", provider="한국장학재단", support="등록금 100만원", end=date(2027, 1, 15), start=None),
+    row("c", name="서울 장학", residency="서울특별시", end=date(2027, 1, 5)),           # 다른 지역 → 제외
+    row("d", name="홈페이지 없음", homepage="", end=date(2027, 1, 5)),                  # 홈페이지 없음 → 제외
+    row("e", name="상시 모집", end=None),                                              # 종료일 없음 → 제외
+    row("f", name="경북 인재 장학", provider="경상북도", residency="경상북도", support="생활비 30만원", end=date(2027, 1, 3)),
+]
+
+
+class FakeStore:
+    """content_posts는 메모리에, 장학금·수집 현황은 정해 둔 값으로."""
+
+    def __init__(self, rows=ROWS, fail_reads=0, fail_save=False):
+        self.rows, self.fail_reads, self.fail_save = rows, fail_reads, fail_save
+        self.reads, self.posts = 0, []
+
+    def open_scholarships(self, today):
+        self.reads += 1
+        if self.reads <= self.fail_reads:
+            raise RuntimeError("DB 연결 끊김")
+        return list(self.rows)
+
+    def collector_status(self):
+        return {"last_success_at": "2026-12-28T00:07:00+00:00"}
+
+    def count_content_runs_since(self, since, trigger=None):
+        return sum(1 for p in self.posts if trigger in (None, p["trigger"]))
+
+    def add_content_post(self, **kw):
+        if self.fail_save:
+            raise RuntimeError("저장 실패")
+        self.posts.append(kw)
+        return len(self.posts)
+
+
+class FakeWriter:
+    def __init__(self, *outputs):
+        self.outputs, self.calls, self.prompts = list(outputs), 0, []
+
+    def write(self, system, user, max_tokens=2048):
+        self.calls += 1
+        self.prompts.append(user)
+        out = self.outputs[min(self.calls - 1, len(self.outputs) - 1)]
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+
+def draft(n, summaries=None, banner="📢 지금 신청할 수 있는 장학금을 모았어요"):
+    return json.dumps({"title": "이번 주 장학금", "intro": "마감이 가까운 장학금이에요.", "banner": banner,
+                       "summaries": summaries or [f"요약 {i}" for i in range(1, n + 1)],
+                       "cover": "이번 주 장학금", "closing": "꼭 확인하세요"}, ensure_ascii=False)
+
+
+def run(store, writer, **kw):
+    return ca.run(store, writer, admin="tester", today=TODAY, now=NOW, **kw)
+
+
+def stages(result):
+    return [s["label"] for s in result["trace"]]
+
+
+# ---------- 도구 1: 고르기 ----------
+def test_select_items_filters_and_orders():
+    items, dropped = ca.select_items(ROWS, TODAY)
+    assert [i["name"] for i in items] == ["대구 청년 장학", "경북 인재 장학", "전국 다자녀 장학"]   # 마감 임박 순
+    assert dropped == {"종료일 없음": 1, "홈페이지 없음": 1, "다른 지역 대상": 1}
+
+
+def test_select_items_prefer_condition_first_and_limit():
+    many = [row(f"x{i}", name=f"장학 {i}", end=date(2027, 1, 1 + i)) for i in range(8)]
+    items, _ = ca.select_items(many, TODAY)
+    assert len(items) == ca.MAX_ITEMS == 5
+    items, _ = ca.select_items(ROWS, TODAY, prefer=["다자녀"])
+    assert items[0]["name"] == "전국 다자녀 장학"
+
+
+# ---------- 도구 3: 사실 대조 ----------
+def test_check_facts_catches_invented_values():
+    facts = ca.allowed_facts(ROWS[0], TODAY)
+    assert ca.check_facts("대구 거주 이공계, 학기당 200만원 · 12월 31일 마감 · D-3", facts) == []
+    problems = ca.check_facts("학기당 300만원, 1월 10일 마감, D-9", facts)
+    assert problems == ["날짜 1월 10일", "금액·비율 300만원", "D-9"]
+
+
+# ---------- 실행 시나리오 ----------
+def test_s1_success_after_fact_check_retry():
+    """문안에 없는 금액 → 검사 실패 → 고칠 점 전달 → 다시 생성 → 통과 → 승인 대기."""
+    store = FakeStore()
+    bad = draft(3, ["학기당 300만원", "요약", "요약"])
+    writer = FakeWriter(bad, draft(3))
+    r = run(store, writer)
+    assert (r["status"], r["mode"], r["item_count"]) == ("pending", "ai", 3)
+    assert writer.calls == 2 and "300만원" in writer.prompts[1]          # 틀린 값을 알려 주고 다시 생성
+    assert set(stages(r)) == set(ca.STAGES.values())                     # 활동지 7단계가 모두 기록됨
+    assert r["trace"][-1]["title"] == "관리자 승인 대기"
+    p = r["payload"]
+    assert "대구 청년 장학 (대구광역시)" in p["post"] and "https://example.kr" in p["post"] and "D-3" in p["post"]
+    assert p["cards"] == []                                              # 3개 이하 → 카드뉴스 없음
+    assert store.posts[0]["status"] == "pending" and store.posts[0]["trace"] == r["trace"]
+
+
+def test_s2_cards_when_four_or_more():
+    rows = [row(f"x{i}", name=f"장학 {i}", end=date(2027, 1, 1 + i)) for i in range(4)]
+    r = run(FakeStore(rows), FakeWriter(draft(4)))
+    assert len(r["payload"]["cards"]) == 4 + 2                           # 표지 + 장학금 4장 + 마무리
+
+
+def test_s3_rewrite_limit_drops_wrong_item():
+    """AI 최대 3번: 끝까지 틀린 장학금은 빼고 관리자 확인 경고, 개수 문구는 원본 값으로."""
+    writer = FakeWriter(draft(3, ["학기당 300만원", "요약 2", "요약 3"]))
+    r = run(FakeStore(), writer)
+    assert writer.calls == ca.MAX_AI_CALLS == 3
+    assert r["item_count"] == 2 and "대구 청년 장학" not in r["payload"]["post"]
+    assert any("관리자 확인" in w for w in r["payload"]["warnings"])
+    assert r["payload"]["title"] == "이번 주 신청 가능한 장학금 2개"
+
+
+def test_s4_ai_error_switches_to_template():
+    writer = FakeWriter(GenerationError("AI 서버 오류: HTTP 503", "ai_overloaded"))
+    r = run(FakeStore(), writer)
+    assert writer.calls == 1 and r["mode"] == "template" and r["status"] == "pending"
+    assert any(s["title"] == "대체 도구로 전환" for s in r["trace"])
+    assert "200만원" in r["payload"]["post"]                              # 원본 값 그대로
+
+
+def test_s5_no_ai_configured_uses_template():
+    r = run(FakeStore(), object())
+    assert r["mode"] == "template" and r["payload"]["banner"].startswith("📢 이번 주 신청 가능한 장학금 3개")
+
+
+def test_s6_bad_format_counts_as_retry():
+    writer = FakeWriter("JSON 아님", draft(3))
+    r = run(FakeStore(), writer)
+    assert writer.calls == 2 and r["mode"] == "ai"
+
+
+def test_s7_no_open_scholarship_skips_without_ai():
+    writer = FakeWriter(draft(1))
+    store = FakeStore(rows=[row("e", name="상시", end=None)])
+    r = run(store, writer)
+    assert r["status"] == "skipped" and writer.calls == 0 and r["item_count"] == 0
+    assert "없어" in r["message"] and store.posts[0]["status"] == "skipped"
+
+
+def test_s8_db_read_retry_then_fail():
+    ok = FakeStore(fail_reads=1)
+    assert run(ok, object())["status"] == "pending" and ok.reads == 2   # 한 번 다시 시도해서 성공
+    bad = FakeStore(fail_reads=5)
+    r = run(bad, object())
+    assert r["status"] == "failed" and bad.reads == 2 and "불러오지 못해" in r["message"]
+
+
+def test_s9_daily_limit_for_button_runs_only():
+    store = FakeStore()
+    for _ in range(ca.DAILY_MANUAL_RUNS):
+        run(store, object())
+    with pytest.raises(ca.AgentLimitError):
+        run(store, object())
+    assert run(store, object(), trigger="schedule")["status"] == "pending"   # 예약 실행은 버튼 횟수와 따로
+
+
+def test_s10_save_failure_still_returns_result():
+    r = run(FakeStore(fail_save=True), object())
+    assert r["id"] is None and r["payload"]["post"] and "복사" in r["message"]
+
+
+def test_s11_time_limit_stops_ai(monkeypatch):
+    monkeypatch.setattr(ca, "MAX_SECONDS", 0)
+    writer = FakeWriter(draft(3))
+    r = run(FakeStore(), writer)
+    assert writer.calls == 0 and r["mode"] == "template"
+    assert any("실행 시간 제한" in s["title"] for s in r["trace"])
+
+
+def test_s12_stale_data_warning():
+    store = FakeStore()
+    store.collector_status = lambda: {"last_success_at": "2026-12-25T00:00:00+00:00"}
+    r = run(store, object())
+    assert any("갱신되지 않았어요" in w for w in r["payload"]["warnings"])
+
+
+def test_gemini_write_uses_same_call(monkeypatch):
+    from app.llm import GeminiGenerator
+
+    g = GeminiGenerator("k", "gemini-3.5-flash-lite", "sys")
+    seen = {}
+    monkeypatch.setattr(g, "_complete", lambda system, user, max_tokens, level: seen.update(s=system, u=user) or "글")
+    assert g.write("규칙", "자료") == "글" and seen == {"s": "규칙", "u": "자료"}
+
+
+# ---------- 저장소 (SQLite·PostgreSQL 둘 다) ----------
+def test_store_content_posts_roundtrip(settings):
+    from app.store import open_store
+
+    store = open_store(settings)
+    try:
+        since = datetime.now(timezone.utc).replace(microsecond=0)
+        pid = store.add_content_post(created_by="tester", trigger="manual", status="pending", mode="ai",
+                                     item_count=2, payload={"title": "제목", "items": [{"name": "장학"}]},
+                                     trace=[{"label": "목표 이해"}])
+        assert store.count_content_runs_since(since, "manual") == 1 and store.count_content_runs_since(since, "schedule") == 0
+        post = store.get_content_post(pid)
+        assert post["payload"]["title"] == "제목" and post["trace"][0]["label"] == "목표 이해" and post["status"] == "pending"
+        assert store.decide_content_post(pid, "published", "tester", "공지 배너에 반영")
+        assert not store.decide_content_post(pid, "rejected", "tester", None)   # 이미 처리됨
+        assert store.list_content_posts()[0]["decided_by"] == "tester"
+    finally:
+        store.close()
+
+
+# ---------- API: 권한·승인 (활동지 '권한 / 사람 승인') ----------
+def test_api_requires_admin(client):
+    assert client.get("/api/admin/content").status_code == 401
+    assert client.post("/api/admin/content/run", json={}).status_code == 401
+    assert client.post("/api/admin/content/1/approve").status_code == 401
+
+
+def test_api_run_approve_publishes_banner(staff):
+    svc = staff.app.state.service
+    svc.store.open_scholarships = lambda today: [row("a", name="대구 청년 장학", provider="대구광역시",
+                                                        residency="대구", end=date.today().replace(year=date.today().year + 1))]
+    r = staff.post("/api/admin/content/run", json={"prefer": ["이공계"]}).json()
+    assert r["status"] == "pending" and r["mode"] == "template" and r["id"]
+    assert staff.get("/api/notice").json() == {"enabled": False}          # 승인 전에는 학생에게 안 보임
+    listed = staff.get("/api/admin/content").json()
+    assert listed["items"][0]["id"] == r["id"] and listed["limits"]["daily_runs"] == 3
+
+    approved = staff.post(f"/api/admin/content/{r['id']}/approve").json()
+    assert approved["status"] == "published"
+    notice = staff.get("/api/notice").json()
+    assert notice["enabled"] and notice["text"] == r["payload"]["banner"]
+    again = staff.post(f"/api/admin/content/{r['id']}/approve")
+    assert again.status_code == 400                                        # 두 번 게시되지 않음
+    assert staff.post("/api/admin/content/999/approve").status_code == 404
+
+
+def test_api_reject_and_daily_limit(staff):
+    svc = staff.app.state.service
+    svc.store.open_scholarships = lambda today: [row("a", name="장학", end=date.today().replace(year=date.today().year + 1))]
+    first = staff.post("/api/admin/content/run", json={}).json()
+    rejected = staff.post(f"/api/admin/content/{first['id']}/reject", json={"note": "문구 수정 필요"}).json()
+    assert rejected["status"] == "rejected" and rejected["decision_note"] == "문구 수정 필요"
+    assert staff.get("/api/notice").json() == {"enabled": False}
+    staff.post("/api/admin/content/run", json={})
+    staff.post("/api/admin/content/run", json={})
+    over = staff.post("/api/admin/content/run", json={})
+    assert over.status_code == 429 and "3번" in over.json()["detail"]

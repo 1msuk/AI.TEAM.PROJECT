@@ -15,7 +15,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from .db_common import SCHOOL_OWNER, DocumentRow, log_dict, now_iso, p95_position, stats_dict
+from .db_common import SCHOOL_OWNER, DocumentRow, content_post_dict, log_dict, now_iso, p95_position, stats_dict
 from .pdf_loader import Chunk
 from .retriever import IndexedChunk
 
@@ -86,6 +86,22 @@ CREATE TABLE IF NOT EXISTS feedback (
     UNIQUE (log_id, owner_id)
 );
 CREATE INDEX IF NOT EXISTS idx_feedback_log_id ON feedback (log_id);
+
+CREATE TABLE IF NOT EXISTS content_posts (   -- 콘텐츠 제작 Agent 결과 (장학금 소식, 관리자 승인 후 게시)
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at     TEXT NOT NULL,
+    created_by     TEXT NOT NULL,
+    trigger        TEXT NOT NULL,
+    status         TEXT NOT NULL CHECK (status IN ('pending', 'published', 'rejected', 'skipped', 'failed')),
+    mode           TEXT NOT NULL,
+    item_count     INTEGER NOT NULL DEFAULT 0,
+    payload_json   TEXT NOT NULL DEFAULT '{}',
+    trace_json     TEXT NOT NULL DEFAULT '[]',
+    decided_at     TEXT,
+    decided_by     TEXT,
+    decision_note  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_content_posts_created_at ON content_posts (created_at);
 """
 
 
@@ -260,6 +276,43 @@ class Store:
             " GROUP BY l.id ORDER BY l.id DESC LIMIT ?", (limit,))
         return [log_dict(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6]), r[7], json.loads(r[8] or "[]"),
                           r[10], r[11], [c for c in (r[12] or "").split("\u001f") if c], scope=r[9]) for r in rows]
+
+    # ---------- 콘텐츠 제작 Agent (장학금 소식) ----------
+    _CONTENT_COLS = ("id, created_at, created_by, trigger, status, mode, item_count, payload_json, trace_json,"
+                     " decided_at, decided_by, decision_note")
+
+    def add_content_post(self, *, created_by: str, trigger: str, status: str, mode: str, item_count: int,
+                         payload: dict, trace: list[dict]) -> int:
+        cur = self._write(
+            "INSERT INTO content_posts (created_at, created_by, trigger, status, mode, item_count, payload_json,"
+            " trace_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (now_iso(), created_by, trigger, status, mode, item_count, json.dumps(payload, ensure_ascii=False),
+             json.dumps(trace, ensure_ascii=False)))
+        return int(cur.lastrowid)
+
+    def list_content_posts(self, limit: int = 10) -> list[dict]:
+        rows = self._all(f"SELECT {self._CONTENT_COLS} FROM content_posts ORDER BY id DESC LIMIT ?", (limit,))
+        return [content_post_dict(*r) for r in rows]
+
+    def get_content_post(self, post_id: int) -> dict | None:
+        row = self._one(f"SELECT {self._CONTENT_COLS} FROM content_posts WHERE id = ?", (post_id,))
+        return content_post_dict(*row) if row else None
+
+    def decide_content_post(self, post_id: int, status: str, decided_by: str, note: str | None) -> bool:
+        """승인 대기(pending)인 것만 바꾼다. 이미 처리된 것은 False."""
+        cur = self._write(
+            "UPDATE content_posts SET status = ?, decided_at = ?, decided_by = ?, decision_note = ?"
+            " WHERE id = ? AND status = 'pending'", (status, now_iso(), decided_by, note, post_id))
+        return cur.rowcount > 0
+
+    def count_content_runs_since(self, since: datetime, trigger: str | None = None) -> int:
+        since_s = since.astimezone(timezone.utc).isoformat(timespec="seconds")
+        if trigger:
+            row = self._one("SELECT COUNT(*) FROM content_posts WHERE created_at >= ? AND trigger = ?",
+                            (since_s, trigger))
+        else:
+            row = self._one("SELECT COUNT(*) FROM content_posts WHERE created_at >= ?", (since_s,))
+        return int(row[0])
 
     # ---------- 외부 API 수집: Supabase 전용 (pg_cron·Edge Function). SQLite(로컬)에는 없다 ----------
     def open_scholarships(self, today) -> list[dict]:

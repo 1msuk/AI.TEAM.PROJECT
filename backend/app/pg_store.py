@@ -11,6 +11,7 @@ store.py(SQLite)와 같은 메서드를 같은 입출력으로 제공한다. 그
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -19,11 +20,32 @@ from psycopg.rows import tuple_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import ConnectionPool
 
-from .db_common import SCHOOL_OWNER, DocumentRow, log_dict, p95_position, stats_dict
+from .db_common import SCHOOL_OWNER, DocumentRow, content_post_dict, log_dict, p95_position, stats_dict
 from .pdf_loader import Chunk
 from .retriever import IndexedChunk
 
 REQUIRED_TABLES = ("documents", "chunks", "chat_logs", "feedback")
+
+# 콘텐츠 제작 Agent 결과 표 (12-30). database/migrations/20261230_content_posts.sql과 같은 정의.
+# RLS를 켜고 정책을 만들지 않아 공개 키(anon)로는 읽기·쓰기가 안 된다. 서버(DB 비밀번호 연결)만 쓴다.
+CONTENT_POSTS_SQL = """
+CREATE TABLE IF NOT EXISTS content_posts (
+    id             bigserial PRIMARY KEY,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    created_by     text NOT NULL,
+    trigger        text NOT NULL,
+    status         text NOT NULL CHECK (status IN ('pending', 'published', 'rejected', 'skipped', 'failed')),
+    mode           text NOT NULL,
+    item_count     integer NOT NULL DEFAULT 0,
+    payload_json   text NOT NULL DEFAULT '{}',
+    trace_json     text NOT NULL DEFAULT '[]',
+    decided_at     timestamptz,
+    decided_by     text,
+    decision_note  text
+);
+CREATE INDEX IF NOT EXISTS idx_content_posts_created_at ON content_posts (created_at);
+ALTER TABLE content_posts ENABLE ROW LEVEL SECURITY;
+"""
 log = logging.getLogger("app.pg_store")
 
 
@@ -78,6 +100,7 @@ class PgStore:
             )
         self._has_school = self._ensure_column("chat_logs", "school", "text")
         self._has_settings = self._ensure_settings_table()
+        self._has_content = self._ensure_content_table()
 
     def _ensure_settings_table(self) -> bool:
         """관리자 설정 테이블(공지 배너, 하루 질문 제한)을 만든다. 권한이 없으면 관리자 설정 없이 동작한다."""
@@ -90,6 +113,16 @@ class PgStore:
             return True
         except Exception as exc:  # noqa: BLE001 - 권한 부족 등. 서비스는 계속 돌아가야 한다
             log.warning("app_settings 테이블을 만들지 못해 관리자 설정을 쓸 수 없습니다: %s", exc)
+            return False
+
+    def _ensure_content_table(self) -> bool:
+        """콘텐츠 제작 Agent 결과 표를 만든다. 못 만들면 Agent 저장만 꺼지고 질문 답변은 그대로 동작한다."""
+        try:
+            with self._pool.connection() as conn, conn.transaction():
+                conn.execute(CONTENT_POSTS_SQL)
+            return True
+        except Exception as exc:  # noqa: BLE001 - 권한 부족 등
+            log.warning("content_posts 테이블을 만들지 못해 콘텐츠 Agent 결과를 저장할 수 없습니다: %s", exc)
             return False
 
     def _ensure_column(self, table: str, column: str, sql_type: str) -> bool:
@@ -249,6 +282,54 @@ class PgStore:
                          r[2], r[3], r[4], r[5], bool(r[6]), r[7], r[8] or [], r[10], r[11], list(r[12] or []),
                          scope=r[9])
                 for r in rows]
+
+    # ---------- 콘텐츠 제작 Agent (장학금 소식) ----------
+    _CONTENT_COLS = ("id, created_at, created_by, trigger, status, mode, item_count, payload_json, trace_json,"
+                     " decided_at, decided_by, decision_note")
+
+    def _need_content(self) -> None:
+        if not self._has_content:
+            raise RuntimeError("content_posts 테이블이 없어 저장할 수 없습니다 "
+                               "(database/migrations/20261230_content_posts.sql 실행 필요).")
+
+    def add_content_post(self, *, created_by: str, trigger: str, status: str, mode: str, item_count: int,
+                         payload: dict, trace: list[dict]) -> int:
+        self._need_content()
+        with self._pool.connection() as conn, conn.transaction():
+            return int(conn.execute(
+                "INSERT INTO content_posts (created_by, trigger, status, mode, item_count, payload_json, trace_json)"
+                " VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id",
+                (created_by, trigger, status, mode, item_count, json.dumps(payload, ensure_ascii=False),
+                 json.dumps(trace, ensure_ascii=False))).fetchone()[0])
+
+    def list_content_posts(self, limit: int = 10) -> list[dict]:
+        if not self._has_content:
+            return []
+        rows = self._all(f"SELECT {self._CONTENT_COLS} FROM content_posts ORDER BY id DESC LIMIT %s", (limit,))
+        return [content_post_dict(*r) for r in rows]
+
+    def get_content_post(self, post_id: int) -> dict | None:
+        if not self._has_content:
+            return None
+        row = self._one(f"SELECT {self._CONTENT_COLS} FROM content_posts WHERE id = %s", (post_id,))
+        return content_post_dict(*row) if row else None
+
+    def decide_content_post(self, post_id: int, status: str, decided_by: str, note: str | None) -> bool:
+        """승인 대기(pending)인 것만 바꾼다. 이미 처리된 것은 False."""
+        self._need_content()
+        return self._write(
+            "UPDATE content_posts SET status = %s, decided_at = now(), decided_by = %s, decision_note = %s"
+            " WHERE id = %s AND status = 'pending'", (status, decided_by, note, post_id)) > 0
+
+    def count_content_runs_since(self, since: datetime, trigger: str | None = None) -> int:
+        if not self._has_content:
+            return 0
+        if trigger:
+            row = self._one("SELECT COUNT(*) FROM content_posts WHERE created_at >= %s AND trigger = %s",
+                            (since, trigger))
+        else:
+            row = self._one("SELECT COUNT(*) FROM content_posts WHERE created_at >= %s", (since,))
+        return int(row[0])
 
     # ---------- 외부 API 수집 (scholarships, collect_runs: database/migrations/20261229_scholarship_collector.sql) ----
     _SCH_COLS = ("id", "provider", "name", "provider_type", "univ_type", "grade_type", "major_type", "grade_criteria",

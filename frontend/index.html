@@ -259,6 +259,28 @@
   .collector-card table { width: 100%; font-size: 13px; margin-top: 10px; }
   .collector-card td.err { color: #b91c1c; max-width: 360px; overflow-wrap: anywhere; }
   .stats-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+  /* 콘텐츠 제작 Agent (장학금 소식, 관리자) */
+  .agent-card { margin-top: 14px; }
+  .agent-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; font-size: 13px; color: var(--muted); }
+  .agent-form input { flex: 1; min-width: 180px; max-width: 320px; min-height: 38px; border: 1px solid var(--line); border-radius: 10px; padding: 0 10px; background: var(--card); color: var(--text); font: inherit; }
+  .agent-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .agent-head b { font-size: 15px; }
+  .agent-steps { list-style: none; margin: 10px 0 0; padding: 0 0 0 4px; border-left: 2px solid var(--line); }
+  .agent-steps li { position: relative; padding: 2px 0 10px 16px; font-size: 13px; }
+  .agent-steps li::before { content: ""; position: absolute; left: -7px; top: 6px; width: 12px; height: 12px; border-radius: 50%; background: var(--ok); }
+  .agent-steps li.warn::before { background: var(--warn); } .agent-steps li.fail::before { background: var(--bad); } .agent-steps li.info::before { background: var(--muted); }
+  .agent-steps .stage { font-size: 11px; font-weight: 700; color: var(--muted); }
+  .agent-out { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+  .agent-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px; min-width: 0; }
+  .agent-box .label { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+  .agent-box pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.6; }
+  .agent-cards { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
+  .agent-cards div { flex: 0 0 150px; min-height: 150px; padding: 12px; border-radius: 12px; background: var(--primary); color: #fff; font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+  .agent-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .agent-warn { margin: 8px 0 0; padding-left: 18px; color: var(--warn); font-size: 13px; }
+  .agent-history td { font-size: 13px; }
+  .agent-card details { margin-top: 10px; } .agent-card summary { cursor: pointer; font-size: 13px; font-weight: 700; }
+  @media (max-width: 720px) { .agent-out { grid-template-columns: 1fr; } }
   /* 대시보드 - 최근 질문과 답변 */
   .msg-a.crisis { border-color: #f4b6b6; background: #fff7f7; }
   .msg-a.crisis .answer { white-space: pre-wrap; }
@@ -646,6 +668,18 @@
         <button class="btn outline" type="button" id="collector-run">지금 다시 수집</button>
       </div>
       <div id="collector"></div>
+    </div>
+    <!-- 콘텐츠 제작 Agent (12-30): 장학금 소식. 실행·승인은 관리자만, 승인해야 공지 배너에 반영 (docs/content-agent.md) -->
+    <div class="card agent-card">
+      <div class="card-title"><span>장학금 소식 Agent · 콘텐츠 제작</span>
+        <button class="btn" type="button" id="agent-run">이번 주 장학금 만들기</button>
+      </div>
+      <p class="notice" id="agent-info">모집 중 장학금을 골라 게시글·공지 배너 문구·카드뉴스 문안을 만들어요. 승인 전에는 학생에게 보이지 않아요.</p>
+      <label class="agent-form">우선 조건 (선택, 쉼표로 구분)
+        <input id="agent-prefer" maxlength="60" placeholder="예) 이공계, 다자녀" autocomplete="off">
+      </label>
+      <div id="agent-result" aria-live="polite"></div>
+      <div id="agent-history"></div>
     </div>
     <!-- 최근 질문과 답변: DB(chat_logs + feedback)에 쌓인 실제 기록. 사용자 ID는 안 보이고 학번·이메일은 가려짐 -->
     <div class="card logs-card">
@@ -1454,6 +1488,7 @@
 
       loadLogs();
       loadCollector();
+      loadAgent();
       $("#updated").textContent = `마지막 갱신: ${new Date(s.updated_at).toLocaleString("ko-KR")} · 표본이 적을 때는 비율을 조심해서 해석하세요.`;
     } catch (err) {
       if (err.status === 401) { loadAdmin(); return; }   // 로그인이 풀렸으면 관리자 화면으로
@@ -1521,6 +1556,113 @@
     } catch (err) {
       btn.disabled = false;
       alertInline(err.message);
+    }
+  });
+
+  // ---------- 콘텐츠 제작 Agent: 장학금 소식 (관리자, 12-30) ----------
+  const AGENT_STATUS = { pending: ["state warn", "승인 대기"], published: ["state ok", "게시됨"], rejected: ["state", "반려"],
+    skipped: ["state", "만들지 않음"], failed: ["state bad", "실패"] };
+  const AGENT_MODE = { ai: "AI 문안", template: "표 형식", none: "-" };
+  function agentChip(status) { const [cls, text] = AGENT_STATUS[status] || ["state", status]; return el("span", { class: cls }, text); }
+  function agentSteps(trace) {
+    return el("ol", { class: "agent-steps" }, ...(trace || []).map((s) => el("li", { class: s.status },
+      el("div", { class: "stage" }, `${s.label} · ${(s.ms / 1000).toFixed(1)}초`), el("b", {}, s.title),
+      s.detail ? el("div", { class: "notice" }, s.detail) : null)));
+  }
+  function agentText(p) {
+    return [p.title, "", p.post, "", "[공지 배너 문구]", p.banner,
+      ...(p.cards && p.cards.length ? ["", "[카드뉴스]", ...p.cards.map((c, i) => `(${i + 1}장)\n${c}`)] : [])].join("\n");
+  }
+  function downloadText(name, text) {
+    const a = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" })), download: name });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  /** 두 번 눌러야 실행되는 버튼 (승인·반려 실수 방지, 확인 창 없이) */
+  function twoStepButton(label, confirmLabel, onConfirm, cls = "btn") {
+    const btn = el("button", { class: cls, type: "button" }, label);
+    let armed = null;
+    btn.addEventListener("click", async () => {
+      if (!armed) { btn.textContent = confirmLabel; armed = setTimeout(() => { armed = null; btn.textContent = label; }, 4000); return; }
+      clearTimeout(armed); armed = null; btn.disabled = true;
+      try { await onConfirm(); } catch (err) { btn.disabled = false; btn.textContent = label; alertInline(err.message); }
+    });
+    return btn;
+  }
+  function renderAgentPost(post, { openTrace = false } = {}) {
+    const p = post.payload || {};
+    const box = el("div", {},
+      el("div", { class: "agent-head" }, el("b", {}, p.title || post.message || "콘텐츠"), agentChip(post.status),
+        el("span", { class: "notice" }, `${AGENT_MODE[post.mode] || post.mode} · 장학금 ${post.item_count}개`
+          + (post.created_at ? ` · ${fmtTime(post.created_at)} ${post.created_by || ""}` : ""))));
+    if (post.message) box.append(el("p", { class: "notice" }, post.message));
+    if ((p.warnings || []).length) box.append(el("ul", { class: "agent-warn" }, ...p.warnings.map((w) => el("li", {}, w))));
+    if (p.post) {
+      box.append(el("div", { class: "agent-out" },
+        el("div", { class: "agent-box" }, el("div", { class: "label" }, "게시글"), el("pre", {}, p.post)),
+        el("div", { class: "agent-box" }, el("div", { class: "label" }, "공지 배너 문구 (승인하면 사이트 맨 위에 표시)"), el("pre", {}, p.banner),
+          p.cards && p.cards.length ? el("div", {}, el("div", { class: "label", style: "margin-top:12px" }, `카드뉴스 문안 ${p.cards.length}장`),
+            el("div", { class: "agent-cards" }, ...p.cards.map((c) => el("div", {}, c)))) : el("p", { class: "notice" }, "장학금이 3개 이하라 카드뉴스는 만들지 않았어요."))));
+      const actions = el("div", { class: "agent-actions" },
+        el("button", { class: "btn ghost", type: "button", onclick: async (e) => {
+          try { await navigator.clipboard.writeText(agentText(p)); e.target.textContent = "복사했어요"; } catch { alertInline("복사하지 못했어요. 내려받기를 이용해 주세요."); }
+        } }, "전체 복사"),
+        el("button", { class: "btn ghost", type: "button", onclick: () => downloadText(`장학금소식_${p.base_date || "draft"}.txt`, agentText(p)) }, "내려받기 (.txt)"));
+      if (post.status === "pending" && post.id) {
+        actions.append(
+          twoStepButton("승인 · 공지 배너에 반영", "한 번 더 누르면 게시돼요", async () => {
+            const updated = await adminApi(`/api/admin/content/${post.id}/approve`, { method: "POST" });
+            $("#agent-result").replaceChildren(renderAgentPost(updated, { openTrace: false }));
+            loadNotice(); loadAgent();
+          }),
+          twoStepButton("반려", "한 번 더 누르면 반려돼요", async () => {
+            const updated = await adminApi(`/api/admin/content/${post.id}/reject`, { method: "POST", body: JSON.stringify({ note: "" }) });
+            $("#agent-result").replaceChildren(renderAgentPost(updated));
+            loadAgent();
+          }, "btn outline"));
+      }
+      box.append(actions);
+    }
+    const details = el("details", {}, el("summary", {}, `실행 과정 (${(post.trace || []).length}단계)`), agentSteps(post.trace));
+    if (openTrace) details.open = true;
+    box.append(details);
+    return box;
+  }
+  async function loadAgent() {
+    try {
+      const d = await adminApi("/api/admin/content");
+      $("#agent-info").textContent = `모집 중 장학금을 골라 게시글·공지 배너 문구·카드뉴스 문안을 만들어요. 승인 전에는 학생에게 보이지 않아요. `
+        + `(장학금 최대 ${d.limits.max_items}개 · AI 최대 ${d.limits.max_ai_calls}번 · ${d.limits.max_seconds}초 · 하루 ${d.limits.daily_runs}번`
+        + `${d.ai ? "" : " · 지금은 AI 없이 표 형식으로 만들어요"})`;
+      const pending = d.items.find((x) => x.status === "pending");
+      if (pending && !$("#agent-result").dataset.fresh) $("#agent-result").replaceChildren(renderAgentPost(pending));
+      $("#agent-history").replaceChildren(d.items.length ? el("details", {}, el("summary", {}, `최근 실행 ${d.items.length}건`),
+        el("table", { class: "agent-history" },
+          el("tr", {}, el("th", {}, "시각"), el("th", {}, "실행"), el("th", {}, "결과"), el("th", {}, "방식"), el("th", {}, "장학금"), el("th", {}, "처리")),
+          ...d.items.map((x) => el("tr", {}, el("td", {}, fmtTime(x.created_at)), el("td", {}, x.created_by),
+            el("td", {}, agentChip(x.status)), el("td", {}, AGENT_MODE[x.mode] || x.mode), el("td", {}, `${x.item_count}개`),
+            el("td", {}, x.decided_by ? `${x.decided_by} · ${fmtTime(x.decided_at)}` : "-"))))) : el("span"));
+    } catch (err) {
+      if (err.status === 401) return;
+      $("#agent-history").replaceChildren(el("p", { class: "error" }, err.message));
+    }
+  }
+  $("#agent-run").addEventListener("click", async (e) => {
+    const btn = e.currentTarget, box = $("#agent-result");
+    btn.disabled = true;   // 중복 실행 방지 (서버도 하루 3번으로 제한)
+    const started = Date.now();
+    const hint = el("span", {}, "장학금 조회 → 문안 생성 → 사실 대조 검사 중…");
+    box.replaceChildren(el("p", { class: "notice" }, el("span", { class: "spinner" }), " ", hint));
+    const tick = setInterval(() => { hint.textContent = `장학금 조회 → 문안 생성 → 사실 대조 검사 중… ${Math.round((Date.now() - started) / 1000)}초`; }, 1000);
+    try {
+      const prefer = $("#agent-prefer").value.split(",").map((w) => w.trim()).filter(Boolean).slice(0, 5);
+      const r = await adminApi("/api/admin/content/run", { method: "POST", body: JSON.stringify({ prefer }) });
+      box.dataset.fresh = "1";
+      box.replaceChildren(renderAgentPost(r, { openTrace: true }));
+      loadAgent();
+    } catch (err) {
+      box.replaceChildren(el("p", { class: "error" }, err.message));
+    } finally {
+      clearInterval(tick); btn.disabled = false;
     }
   });
 

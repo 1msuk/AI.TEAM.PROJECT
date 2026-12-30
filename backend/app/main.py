@@ -25,6 +25,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
 from . import admin as admin_auth
+from . import content_agent
 from .config import ROOT_DIR, Settings, load_settings
 from .llm import build_generator
 from .retriever import BM25Index
@@ -59,6 +60,14 @@ class NoticeIn(BaseModel):
     text: str = Field("", max_length=300)
     level: str = "info"
     enabled: bool = False
+
+
+class ContentRunIn(BaseModel):
+    prefer: list[str] = Field(default_factory=list, max_length=5)   # 우선 조건 (예: 이공계, 다자녀)
+
+
+class ContentRejectIn(BaseModel):
+    note: str = Field("", max_length=200)
 
 
 class LimitsIn(BaseModel):
@@ -312,6 +321,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except NotImplementedError as exc:
             raise HTTPException(409, str(exc)) from None
         return {"requested": True, "request_id": request_id}
+
+    # ---------- 콘텐츠 제작 Agent: 장학금 소식 (12-30). 실행·승인 모두 관리자만 ----------
+    @app.get("/api/admin/content")
+    def content_list(_: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        return {"items": svc.store.list_content_posts(10),
+                "ai": callable(getattr(svc.generator, "write", None)),
+                "limits": {"max_items": content_agent.MAX_ITEMS, "max_ai_calls": content_agent.MAX_AI_CALLS,
+                           "max_seconds": content_agent.MAX_SECONDS,
+                           "daily_runs": content_agent.DAILY_MANUAL_RUNS}}
+
+    @app.post("/api/admin/content/run")
+    def content_run(body: ContentRunIn, user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        """한 번 실행: 장학금 조회 → 문안 생성 → 사실 대조 → 승인 대기 저장. 게시는 하지 않는다."""
+        try:
+            return content_agent.run(svc.store, svc.generator, admin=user, trigger="manual",
+                                     prefer=[w[:20] for w in body.prefer])
+        except content_agent.AgentLimitError as exc:
+            raise RateLimitError(str(exc)) from None
+
+    @app.post("/api/admin/content/{post_id}/approve")
+    def content_approve(post_id: int, user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
+        """승인: 배너 문구를 공지 배너에 반영 (사람 승인 없이는 학생에게 보이지 않음)."""
+        return content_agent.approve(svc, post_id, user)
+
+    @app.post("/api/admin/content/{post_id}/reject")
+    def content_reject(post_id: int, body: ContentRejectIn, user: str = Depends(admin_dep),
+                       svc: QAService = Depends(service_dep)):
+        return content_agent.reject(svc, post_id, user, body.note)
 
     @app.get("/api/admin/logs")
     def recent_logs(limit: int = 30, _: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
