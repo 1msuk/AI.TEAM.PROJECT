@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>학사톡 운영 상태</title>
+<link rel="icon" type="image/svg+xml" href="/static/images/favicon.svg">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<style>
+  :root { color-scheme: light; --bg:#f7f8fb; --card:#fff; --text:#0f172a; --muted:#5b6880; --line:#e2e6ee; --primary:#1e40af;
+    --ok:#15803d; --ok-bg:#ecfdf3; --warn:#b42318; --warn-bg:#fef3f2; --unknown:#8a5a00; --unknown-bg:#fff8e6; }
+  @media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg:#0b1120; --card:#131c31; --text:#e6eaf3; --muted:#9aa7bd; --line:#26324d;
+    --primary:#6f92ff; --ok:#5fd38d; --ok-bg:#10291c; --warn:#ff9c91; --warn-bg:#331715; --unknown:#f2c45a; --unknown-bg:#2d2410; } }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 "Pretendard",system-ui,"Noto Sans KR",sans-serif; word-break:keep-all; }
+  main { max-width:880px; margin:0 auto; padding:32px 20px 56px; }
+  .top { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  h1 { font-size:24px; margin:0; letter-spacing:-.02em; }
+  h2 { font-size:18px; margin:0; }
+  a { color:var(--primary); }
+  button { font:inherit; font-weight:600; padding:8px 16px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
+  button:disabled { opacity:.6; cursor:default; }
+  button.main { background:var(--primary); border-color:var(--primary); color:var(--bg); }
+  :focus-visible { outline:3px solid var(--primary); outline-offset:2px; }
+  .overall { margin:20px 0 6px; padding:18px 20px; border-radius:14px; font-size:20px; font-weight:700; }
+  .time { margin:0 0 24px; color:var(--muted); font-size:14px; }
+  .check { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:20px; margin-bottom:14px; }
+  .head { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  .badge { font-size:14px; font-weight:700; padding:3px 12px; border-radius:999px; white-space:nowrap; }
+  .ok { background:var(--ok-bg); color:var(--ok); } .warn { background:var(--warn-bg); color:var(--warn); } .unknown { background:var(--unknown-bg); color:var(--unknown); }
+  .value { font-size:32px; font-weight:700; line-height:1.3; margin:8px 0 2px; letter-spacing:-.02em; }
+  .detail, .limits { margin:0; color:var(--muted); font-size:15px; }
+  dl { margin:16px 0 0; padding-top:14px; border-top:1px solid var(--line); display:grid; grid-template-columns:max-content 1fr; gap:8px 16px; }
+  dt { font-weight:700; } dd { margin:0; }
+  form { max-width:360px; margin-top:24px; display:grid; gap:14px; }
+  label { display:grid; gap:4px; font-weight:600; }
+  input { font:inherit; padding:10px 12px; border-radius:10px; border:1px solid var(--line); background:var(--card); color:var(--text); }
+  .msg { margin:0; color:var(--warn); }
+  @media (max-width:520px) { dl { grid-template-columns:1fr; gap:2px; } dd { margin-bottom:8px; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <h1>학사톡 운영 상태</h1>
+    <button type="button" id="refresh" hidden>지금 점검</button>
+  </div>
+  <form id="login" hidden>
+    <p style="margin:0">관리자만 볼 수 있어요. 학사톡 관리자 계정으로 로그인하세요.</p>
+    <label>아이디 <input name="username" autocomplete="username" required maxlength="40"></label>
+    <label>비밀번호 <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+    <button class="main">로그인</button>
+  </form>
+  <p class="msg" id="msg" role="alert"></p>
+  <section id="result" hidden>
+    <div class="overall" id="overall" role="status"></div>
+    <p class="time" id="time"></p>
+    <div id="checks"></div>
+    <p class="time"><a href="/">학사톡으로 돌아가기</a></p>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const LABEL = { ok: "정상", warn: "경고", unknown: "판단 불가" };
+
+// 서버에서 온 글은 모두 textContent로 넣는다 (HTML로 해석하지 않음)
+function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text) n.textContent = text; return n; }
+
+function showLogin(message) {
+  $("login").hidden = false; $("result").hidden = true; $("refresh").hidden = true; $("msg").textContent = message || "";
+}
+
+function render(data) {
+  const count = s => data.checks.filter(c => c.status === s).length;
+  const text = { ok: `${data.checks.length}개 항목이 모두 정상이에요`, warn: `경고가 ${count("warn")}개 있어요. 아래 개선 방법을 확인하세요`,
+                 unknown: `판단할 수 없는 항목이 ${count("unknown")}개 있어요` };
+  $("overall").className = "overall " + data.overall;
+  $("overall").textContent = text[data.overall];
+  $("time").textContent = `${new Date(data.checked_at).toLocaleString("ko-KR")} 점검 · 1분마다 자동으로 다시 점검`;
+  $("checks").replaceChildren(...data.checks.map(c => {
+    const card = el("article", "check"), head = el("div", "head");
+    head.append(el("h2", "", c.title), el("span", "badge " + c.status, LABEL[c.status]));
+    card.append(head, el("p", "value", c.value), el("p", "detail", c.detail));
+    if (c.normal) card.append(el("p", "limits", `정상 ${c.normal} · 경고 ${c.warning}`));
+    if (c.cause) {
+      const dl = el("dl");
+      dl.append(el("dt", "", c.status === "warn" ? "가능한 원인" : "이유"), el("dd", "", c.cause),
+                el("dt", "", "개선 방법"), el("dd", "", c.action));
+      card.append(dl);
+    }
+    return card;
+  }));
+  $("login").hidden = true; $("result").hidden = false; $("refresh").hidden = false; $("msg").textContent = "";
+}
+
+async function load() {
+  $("refresh").disabled = true;
+  try {
+    const r = await fetch("/api/admin/monitoring");
+    if (r.status === 401) return showLogin();
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json());
+  } catch {
+    // 예전 결과를 '정상'인 채로 남겨 두지 않는다
+    $("result").hidden = true; $("refresh").hidden = false;
+    $("msg").textContent = "점검 결과를 받지 못했어요. 서버가 꺼졌거나 켜지는 중일 수 있어요. 1분 뒤 다시 확인해요.";
+  } finally { $("refresh").disabled = false; }
+}
+
+$("login").addEventListener("submit", async e => {
+  e.preventDefault();
+  const form = e.target, body = JSON.stringify(Object.fromEntries(new FormData(form)));
+  try {
+    const r = await fetch("/api/admin/login", { method: "POST", headers: { "Content-Type": "application/json" }, body });
+    form.password.value = "";
+    if (!r.ok) return showLogin((await r.json()).detail);
+    await load();
+  } catch { showLogin("서버에 연결하지 못했어요. 잠시 뒤 다시 시도하세요."); }
+});
+$("refresh").addEventListener("click", load);
+setInterval(() => { if (!document.hidden && $("login").hidden) load(); }, 60000);
+load();
+</script>
+</body>
+</html>
