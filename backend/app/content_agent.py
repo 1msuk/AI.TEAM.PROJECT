@@ -540,6 +540,57 @@ def public_view(post: dict | None, today: date | None = None) -> dict:
             "published_at": post.get("decided_at")}
 
 
+# ---------------------------------------------------------------- 매일 자동 실행 (자동 게시)
+SCHEDULE_ADMIN = "자동(매일)"
+
+
+def daily_run(svc, writer, *, now: datetime | None = None) -> dict:
+    """매일 1번: 새 콘텐츠를 만들고, 검사를 경고 없이 통과하면 바로 공지 배너에 게시한다.
+    - 같은 날 두 번 불려도(재시도) 한 번만 실행한다.
+    - 관리자가 직접 쓴 공지가 떠 있으면 덮어쓰지 않고 승인 대기로 남긴다.
+    - 게시하지 못했고, 지금 배너가 Agent 글인데 모집 중인 장학금이 없거나 그 글의 장학금이 모두 마감됐으면 배너를 내린다."""
+    now = now or datetime.now(timezone.utc)
+    today = now.astimezone(KST).date()
+    day_start = datetime.combine(today, datetime.min.time(), KST)
+    if svc.store.count_content_runs_since(day_start, "schedule") > 0:
+        return {"action": "already_ran", "message": "오늘은 이미 자동 실행했어요."}
+
+    notice = svc.notice()
+    linked = linked_post_id(svc.store, notice["text"]) if notice["enabled"] else None
+    admin_notice = notice["enabled"] and linked is None
+
+    result = run(svc.store, writer, admin=SCHEDULE_ADMIN, trigger="schedule", today=today, now=now)
+    payload = result.get("payload") or {}
+    summary = {"id": result.get("id"), "status": result["status"], "mode": result.get("mode"),
+               "item_count": result.get("item_count", 0), "warnings": payload.get("warnings") or [],
+               "message": result.get("message", "")}
+
+    ok = result["status"] == "pending" and result.get("id") and not summary["warnings"]
+    if ok and not admin_notice:
+        try:
+            approve(svc, result["id"], SCHEDULE_ADMIN)
+            summary.update(status="published", action="published", banner=payload.get("banner"))
+            log.info("자동 실행: 콘텐츠 #%s 게시", result["id"])
+            return summary
+        except Exception as exc:  # noqa: BLE001 - 게시 실패는 승인 대기로 남긴다
+            log.warning("자동 게시 실패: %s", exc)
+            summary["action"] = "publish_failed"
+    elif ok:
+        summary["action"] = "kept_admin_notice"      # 관리자 공지 우선. 초안은 승인 대기
+    else:
+        summary["action"] = "not_published"          # 경고·실패·장학금 없음 → 사람이 확인
+
+    if linked:   # 지금 배너가 Agent 글: 더 보여 줄 게 없으면 내린다
+        post = svc.store.get_content_post(linked)
+        ends = [_as_date(it.get("apply_end")) for it in ((post or {}).get("payload") or {}).get("items") or []]
+        all_closed = bool(ends) and all(e is None or e < today for e in ends)
+        if result["status"] == "skipped" or all_closed:
+            svc.set_notice(notice["text"], notice["level"], False, SCHEDULE_ADMIN)
+            summary["banner_off"] = True
+            log.info("자동 실행: 마감된 장학금 배너를 내림 (#%s)", linked)
+    return summary
+
+
 def reject(svc, post_id: int, admin: str, note: str | None) -> dict:
     from .service import NotFoundError, UserInputError
 

@@ -338,7 +338,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "ai": callable(getattr(svc.generator, "write", None)),
                 "limits": {"max_items": content_agent.MAX_ITEMS, "max_ai_calls": content_agent.MAX_AI_CALLS,
                            "max_seconds": content_agent.MAX_SECONDS,
-                           "daily_runs": content_agent.DAILY_MANUAL_RUNS}}
+                           "daily_runs": content_agent.DAILY_MANUAL_RUNS},
+                "schedule": bool(svc.settings.content_cron_token)}
 
     @app.post("/api/admin/content/run")
     def content_run(body: ContentRunIn, user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):
@@ -348,6 +349,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                      prefer=[w[:20] for w in body.prefer])
         except content_agent.AgentLimitError as exc:
             raise RateLimitError(str(exc)) from None
+
+    @app.post("/api/cron/content-agent")
+    def content_cron(x_cron_token: str | None = Header(default=None), svc: QAService = Depends(service_dep)):
+        """매일 자동 실행 (GitHub Actions). CONTENT_CRON_TOKEN이 없으면 주소 자체가 없는 것처럼 404."""
+        import hmac
+
+        expected = svc.settings.content_cron_token
+        if not expected:
+            raise NotFoundError("Not Found")
+        if not x_cron_token or not hmac.compare_digest(x_cron_token.encode(), expected.encode()):
+            raise HTTPException(status_code=401, detail="인증 실패")
+        return content_agent.daily_run(svc, svc.generator)
 
     @app.post("/api/admin/content/{post_id}/approve")
     def content_approve(post_id: int, user: str = Depends(admin_dep), svc: QAService = Depends(service_dep)):

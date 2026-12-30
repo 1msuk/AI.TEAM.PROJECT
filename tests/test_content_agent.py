@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -340,3 +340,76 @@ def test_api_notice_links_published_post(staff):
     # 관리자가 공지를 직접 바꾸면 연결이 풀린다
     staff.put("/api/admin/notice", json={"text": "서버 점검 안내", "level": "info", "enabled": True})
     assert "post_id" not in staff.get("/api/notice").json()
+
+
+# ---------- 매일 자동 실행 (자동 게시) ----------
+CRON = "test-cron-token"
+
+
+@pytest.fixture
+def cron(settings):
+    """자동 실행 키가 설정된 앱. 수집 현황은 '방금 성공'으로 둔다 (오래된 데이터 경고가 없게)."""
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    with TestClient(create_app(replace(settings, content_cron_token=CRON))) as c:
+        svc = c.app.state.service
+        svc.store.collector_status = lambda: {"last_success_at": datetime.now(timezone.utc).isoformat()}
+        nxt = date.today().replace(year=date.today().year + 1)
+        svc.store.open_scholarships = lambda today: [row("a", name="대구 청년 장학", provider="대구광역시",
+                                                            residency="대구", end=nxt)]
+        yield c
+
+
+def test_cron_endpoint_needs_token(client, cron):
+    assert client.post("/api/cron/content-agent").status_code == 404           # 키 설정 없으면 주소 없음
+    assert cron.post("/api/cron/content-agent").status_code == 401
+    assert cron.post("/api/cron/content-agent", headers={"X-Cron-Token": "wrong"}).status_code == 401
+
+
+def test_cron_publishes_once_a_day(cron):
+    r = cron.post("/api/cron/content-agent", headers={"X-Cron-Token": CRON}).json()
+    assert r["action"] == "published" and r["status"] == "published" and r["warnings"] == []
+    notice = cron.get("/api/notice").json()
+    assert notice["enabled"] and notice["text"] == r["banner"] and notice["post_id"] == r["id"]
+    post = cron.app.state.service.store.get_content_post(r["id"])
+    assert post["trigger"] == "schedule" and post["decided_by"] == ca.SCHEDULE_ADMIN
+    again = cron.post("/api/cron/content-agent", headers={"X-Cron-Token": CRON}).json()
+    assert again["action"] == "already_ran"                                       # 재시도해도 한 번만
+
+
+def test_cron_keeps_admin_notice(cron):
+    svc = cron.app.state.service
+    svc.set_notice("서버 점검 안내", "warn", True, "tester")
+    r = cron.post("/api/cron/content-agent", headers={"X-Cron-Token": CRON}).json()
+    assert r["action"] == "kept_admin_notice" and r["status"] == "pending"
+    assert cron.get("/api/notice").json()["text"] == "서버 점검 안내"
+
+
+def test_cron_does_not_publish_with_warnings(cron):
+    svc = cron.app.state.service
+    svc.store.collector_status = lambda: {"last_success_at": "2020-01-01T00:00:00+00:00"}   # 오래된 데이터
+    r = cron.post("/api/cron/content-agent", headers={"X-Cron-Token": CRON}).json()
+    assert r["action"] == "not_published" and r["warnings"]
+    assert cron.get("/api/notice").json() == {"enabled": False}
+
+
+def test_cron_turns_off_expired_agent_banner(cron):
+    svc = cron.app.state.service
+    day1 = datetime(2027, 3, 2, 0, 0, tzinfo=timezone.utc)                 # 한국 3월 2일 오전 9시
+    svc.store.open_scholarships = lambda today: [row("a", name="짧은 장학", start=date(2027, 3, 1),
+                                                     end=date(2027, 3, 3))]
+    svc.store.collector_status = lambda: {"last_success_at": day1.isoformat()}   # 그날 수집 성공
+    first = ca.daily_run(svc, None, now=day1)
+    assert first["action"] == "published" and svc.notice()["enabled"]
+    # 다음 날: 검사 경고가 생겨 새 글은 게시 못 함 → 기존 배너 장학금이 아직 모집 중이면 유지
+    svc.store.collector_status = lambda: {"last_success_at": "2020-01-01T00:00:00+00:00"}
+    second = ca.daily_run(svc, None, now=day1 + timedelta(days=1))
+    assert second["action"] == "not_published" and svc.notice()["enabled"] and not second.get("banner_off")
+    # 그다음 날: 모집 중인 장학금 없음 → Agent 배너를 내린다
+    svc.store.open_scholarships = lambda today: []
+    third = ca.daily_run(svc, None, now=day1 + timedelta(days=2))
+    assert third["status"] == "skipped" and third["banner_off"] and not svc.notice()["enabled"]
