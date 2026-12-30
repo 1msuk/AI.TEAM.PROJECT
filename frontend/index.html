@@ -1188,7 +1188,7 @@
       stopLoading();
       // 상담 안내·표현 안내·AI 오류는 맥락에 넣지 않는다
       if (!["crisis", "moderated", "error"].includes(data.mode)) {
-        chatHistory.push({ q: question, a: (data.answer || "").slice(0, 300) });
+        chatHistory.push({ q: question, a: (data.answer || "").slice(0, 800) });
         if (chatHistory.length > HISTORY_TURNS) chatHistory.splice(0, chatHistory.length - HISTORY_TURNS);
       }
       // 질문에서 학교를 알아들었으면("난 대가대야") 선택 상자도 그 학교로 바꿔 다음 질문부터 그 학교로 찾는다

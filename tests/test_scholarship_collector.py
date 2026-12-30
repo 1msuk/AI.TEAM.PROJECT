@@ -254,3 +254,45 @@ def test_follow_up_button_question_gets_external_source(settings):
     svc.ask(USER_A, "귀농인 자녀 장학금 대상은?", "all", school="대구가톨릭대")
     ext = [h for h in llm.hits if h.chunk.document_id == sch.EXTERNAL_DOC_ID]
     assert [h.chunk.text.splitlines()[0] for h in ext] == ["[외부 장학금] 경상북도 영주시청 · 귀농인 대학생 자녀 장학금"]
+
+
+# ---------- 2026-12-30 로그: '재단 장학금', '다른건' ----------
+OPEN11 = [
+    row(31, "교통사고 생계지원금", provider="화물복지재단", provider_type="기타", end=TODAY + timedelta(days=2)),
+    row(32, "대학생 재능봉사 캠프", provider="(재)한국장학재단", provider_type="한국장학재단", end=TODAY + timedelta(days=2)),
+    row(33, "귀농인 대학생 자녀 장학금", provider="경상북도 영주시청", residency="영주시 농촌지역"),
+    row(34, "SOS 장학금", provider="영천시장학회", residency="영천시에 주소"),
+    row(35, "장학생", provider="박신양FUN장학회", provider_type="기타", residency="해당없음"),
+    row(36, "국가근로장학금", provider="(재)한국장학재단", provider_type="한국장학재단", end=TODAY + timedelta(days=60)),
+    {**row(37, "제대군인대부지원(나라사랑대출)", provider="국가보훈부", provider_type="정부"), "product_type": "학자금"},
+]
+for r in OPEN11:
+    r.setdefault("product_type", "장학금")
+
+
+def test_foundation_word_is_not_a_name_filter():
+    """'재단에서 주는 장학금'은 '이름에 재단이 든 것'이 아니라 교외 장학금을 뜻한다. '대학장학금말고'도 조건이 아니다."""
+    names = [r["name"] for r in sch.rank(OPEN11, "대학장학금말고 재단에서 주는 장학금 정보", TODAY)]
+    assert names[:2] == ["귀농인 대학생 자녀 장학금", "SOS 장학금"]   # 대구·경북 먼저
+    assert "제대군인대부지원(나라사랑대출)" not in names                   # 대출은 장학금을 물을 때 뒤로
+
+
+def test_loan_question_prefers_loans():
+    assert sch.rank(OPEN11, "학자금 대출 지원 뭐 있어?", TODAY)[0]["name"] == "제대군인대부지원(나라사랑대출)"
+
+
+@pytest.mark.parametrize("q", ["다른건", "다른 건?", "더 알려줘", "나머지는?"])
+def test_more_questions_are_follow_ups(q):
+    from app.service import is_follow_up
+    assert is_follow_up(q) and sch.asks_more(q)
+
+
+def test_other_ones_skip_scholarships_already_shown(settings):
+    """'다른건' → 앞 답변에 나온 장학금은 빼고 다음 장학금을 보여 준다 (AI 없이 앞 질문과 합쳐 검색하는 경우도)."""
+    llm = SpyLLM("다른 장학금 안내입니다. [1]")
+    svc = _service(settings, llm, rows=OPEN11)
+    prev = ("경상북도 영주시청 귀농인 대학생 자녀 장학금 … 영천시장학회 SOS 장학금 … 박신양FUN장학회 장학생 …")
+    svc.ask(USER_A, "다른건", "all", school="대구가톨릭대",
+            history=[{"q": "장학재단에서 주는 장학금", "a": prev}])
+    first = [h.chunk.text.splitlines()[0] for h in llm.hits if h.chunk.document_id == sch.EXTERNAL_DOC_ID]
+    assert first and not any(n in " ".join(first) for n in ("귀농인", "SOS", "박신양"))

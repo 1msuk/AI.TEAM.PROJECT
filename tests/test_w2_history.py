@@ -88,7 +88,7 @@ def test_rewrite_failure_falls_back_to_previous_question(settings):
 
 def test_clean_history_limits_turns_and_length():
     turns = clean_history([{"q": f"질문{i}", "a": "가" * 1000} for i in range(6)] + [{"q": "", "a": "x"}, None])
-    assert [t["q"] for t in turns] == ["질문3", "질문4", "질문5"] and len(turns[0]["a"]) == 300
+    assert [t["q"] for t in turns] == ["질문3", "질문4", "질문5"] and len(turns[0]["a"]) == 800
     assert "[마지막 질문]\n그거?" in format_history(turns, "그거?")
 
 
