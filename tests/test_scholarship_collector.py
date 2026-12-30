@@ -221,3 +221,36 @@ def test_api_response_keeps_external_source_url(client):
     assert ext and ext[0]["url"].startswith("https://")
     school = [s for s in body["sources"] if s["document_id"] != sch.EXTERNAL_DOC_ID]
     assert all(s.get("url") is None for s in school)   # 학교 PDF는 지금처럼 파일로 연다
+
+
+# ---------- 이어서 물어보기: 장학금 이름으로 묻는 질문 (2026-12-30 실제 발생) ----------
+# AI가 앞 답변을 보고 만든 추천 질문은 "모집 중인 장학금 있어?" 말투가 아니라 이름을 콕 집어 묻는다.
+REAL = [
+    row(21, "귀농인 대학생 자녀 장학금", provider="경상북도 영주시청", residency="영주시 농촌지역 이주"),
+    row(22, "SOS 장학금", provider="영천시장학회", residency="영천시에 주소"),
+    row(23, "제대군인대부지원(나라사랑대출)", provider="국가보훈부", provider_type="정부"),
+    row(24, "국가근로장학금", provider="(재)한국장학재단", provider_type="한국장학재단"),
+]
+
+
+@pytest.mark.parametrize("q,name", [
+    ("귀농인 자녀 장학금 대상은?", "귀농인 대학생 자녀 장학금"),
+    ("SOS 장학금 지원금액은?", "SOS 장학금"),
+    ("나라사랑대출 한도는 얼마야?", "제대군인대부지원(나라사랑대출)"),
+    ("국가근로장학금 신청 기간 알려줘", "국가근로장학금"),
+])
+def test_named_scholarship_is_found(q, name):
+    assert sch.mentioned(REAL, q)[0]["name"] == name
+
+
+@pytest.mark.parametrize("q", ["계명대 성적장학금 기준이 뭐야?", "휴학 신청 기간", "장학금 중복 수혜 돼?", "졸업 학점 알려줘"])
+def test_unrelated_question_names_nothing(q):
+    assert sch.mentioned(REAL, q) == []
+
+
+def test_follow_up_button_question_gets_external_source(settings):
+    llm = SpyLLM("귀농인 대학생 자녀 장학금 안내입니다. [1]")
+    svc = _service(settings, llm, rows=REAL)
+    svc.ask(USER_A, "귀농인 자녀 장학금 대상은?", "all", school="대구가톨릭대")
+    ext = [h for h in llm.hits if h.chunk.document_id == sch.EXTERNAL_DOC_ID]
+    assert [h.chunk.text.splitlines()[0] for h in ext] == ["[외부 장학금] 경상북도 영주시청 · 귀농인 대학생 자녀 장학금"]

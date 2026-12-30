@@ -48,6 +48,43 @@ def _words(question: str) -> list[str]:
     return out
 
 
+# 장학금 이름으로 물을 때 이름이 아닌 말 ("대상은?", "지원금액은?", "한도는 얼마야?")
+_DETAIL_PREFIX = ("대상", "지원", "금액", "한도", "얼마", "조건", "자격", "서류", "기준", "방법", "내용", "혜택", "선발",
+                  "인원", "장학생", "주는", "되는", "돼", "해줘", "뭐야", "뭔가", "인가")
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^가-힣a-z0-9]", "", (text or "").lower())
+
+
+def mentioned(rows: list[dict], question: str, limit: int = 3) -> list[dict]:
+    """질문이 수집한 장학금을 이름으로 가리키면 그 장학금 ("귀농인 자녀 장학금 대상은?", "나라사랑대출 한도는?").
+
+    AI가 만든 '이어서 물어보기'는 앞 답변의 외부 장학금 이름을 그대로 넣어 묻는다. 이런 질문은 '모집 중인 장학금'을
+    찾는 말투가 아니라서 asks_open_scholarship()에 걸리지 않으므로, 이름이 맞는지 따로 본다.
+    학교 이름이 들어간 질문("계명대 성적장학금 기준")은 학교 자료 질문이므로 여기서는 보지 않는다.
+    """
+    if detect_school(question):
+        return []
+    q = _norm(question)
+    words = [_norm(w) for w in _words(question) if not w.startswith(_DETAIL_PREFIX)]
+    words = [w for w in words if len(w) >= 2]
+    scored = []
+    for r in rows:
+        core = _norm(re.sub(r"\(.*?\)", "", str(r.get("name") or "")))   # 괄호 뺀 이름
+        full = _norm(f"{r.get('provider') or ''}{r.get('name') or ''}")
+        if len(core) >= 4 and core in q:
+            score = 100                                   # 이름 전체가 질문에 있음
+        else:
+            hit = sum(1 for w in words if w in full)
+            if not words or hit < max(1, -(-len(words) * 3 // 5)):   # 질문 낱말의 60% 이상이 이름·기관에 있어야
+                continue
+            score = hit
+        scored.append((score, r))
+    scored.sort(key=lambda x: -x[0])
+    return [r for _, r in scored[:limit]]
+
+
 def is_open(row: dict, today: date) -> bool:
     """모집 중이거나 곧 시작: 종료일이 오늘 이후. 날짜가 없는 상시 모집도 포함."""
     end = row.get("apply_end")

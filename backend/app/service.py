@@ -610,8 +610,11 @@ class QAService:
         return pages
 
     def _external_scholarship_hits(self, question: str, scope: str) -> list[SearchHit]:
-        """전체 범위에서 모집 중인 장학금을 물으면 수집한 장학금 중 맞는 것 최대 3개 (DB 조회는 10분마다 한 번)."""
-        if scope != "all" or not scholarships.asks_open_scholarship(question):
+        """전체 범위에서 모집 중인 장학금을 묻거나 수집한 장학금을 이름으로 물으면, 맞는 것 최대 3개.
+
+        DB 조회는 10분마다 한 번. 이름으로 묻는 질문은 주로 '이어서 물어보기' 버튼에서 온다.
+        """
+        if scope != "all":
             return []
         today = datetime.now(KST).date()
         cached = self._sch_cache
@@ -622,7 +625,11 @@ class QAService:
                 log.warning("수집한 장학금을 읽지 못함: %s", exc)
                 rows = []
             self._sch_cache = cached = (today, time.monotonic(), rows)
-        return [scholarships.to_hit(r) for r in scholarships.rank(cached[2], question, today)]
+        rows = cached[2]
+        picked = scholarships.mentioned(rows, question)
+        if not picked and scholarships.asks_open_scholarship(question):
+            picked = scholarships.rank(rows, question, today)
+        return [scholarships.to_hit(r) for r in picked]
 
     @staticmethod
     def _source(hit: SearchHit, answer: str) -> dict:
