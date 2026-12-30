@@ -482,6 +482,64 @@ def approve(svc, post_id: int, admin: str) -> dict:
     return svc.store.get_content_post(post_id)
 
 
+# ---------------------------------------------------------------- 학생 화면: 공지 배너 → 게시글
+def linked_post_id(store, notice_text: str) -> int | None:
+    """지금 공지 문구가 승인(게시)된 콘텐츠의 배너 문구와 같으면 그 콘텐츠 id.
+    관리자가 공지를 직접 고치면 문구가 달라지므로 연결이 자연스럽게 풀린다."""
+    text = (notice_text or "").strip()
+    if not text:
+        return None
+    try:
+        posts = store.list_content_posts(limit=20)
+    except Exception:   # 저장 표가 없거나 DB 오류여도 공지 자체는 보여야 한다
+        return None
+    for p in posts:
+        if p["status"] == "published" and (p["payload"].get("banner") or "").strip() == text:
+            return p["id"]
+    return None
+
+
+def _post_summaries(post_text: str, count: int) -> list[str]:
+    """게시글 본문에서 장학금별 한 줄 요약('1. 이름 (기관)' 다음 줄)을 꺼낸다."""
+    lines = post_text.splitlines()
+    out = []
+    for i in range(1, count + 1):
+        summary = ""
+        for j, line in enumerate(lines):
+            if line.startswith(f"{i}. ") and j + 1 < len(lines) and lines[j + 1].startswith("- "):
+                summary = lines[j + 1][2:].strip()
+                break
+        out.append(summary)
+    return out
+
+
+def public_view(post: dict | None, today: date | None = None) -> dict:
+    """학생에게 보여 줄 게시글 (승인된 것만). D-day는 오늘 기준으로 다시 계산한다."""
+    from .service import NotFoundError
+
+    if not post or post["status"] != "published":
+        raise NotFoundError("게시된 장학금 소식이 없어요.")
+    today = today or datetime.now(KST).date()
+    p = post["payload"]
+    text = p.get("post") or ""
+    items = p.get("items") or []
+    blocks = text.split("\n\n")
+    intro = blocks[0].strip() if blocks else ""
+    note = next((ln.strip() for ln in text.splitlines() if ln.startswith("※")), "")
+    view_items = []
+    for it, summary in zip(items, _post_summaries(text, len(items))):
+        end = _as_date(it.get("apply_end"))
+        dday = (end - today).days if end else None
+        view_items.append({
+            "name": it.get("name", ""), "provider": it.get("provider", ""), "summary": summary,
+            "start_text": it.get("start_text", ""), "deadline_text": it.get("deadline_text", ""),
+            "dday": dday, "closed": dday is not None and dday < 0,
+            "homepage": it.get("homepage", "") if str(it.get("homepage", "")).startswith("http") else "",
+        })
+    return {"id": post["id"], "title": p.get("title", ""), "intro": intro, "items": view_items, "note": note,
+            "published_at": post.get("decided_at")}
+
+
 def reject(svc, post_id: int, admin: str, note: str | None) -> dict:
     from .service import NotFoundError, UserInputError
 

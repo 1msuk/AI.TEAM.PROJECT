@@ -248,7 +248,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def notice(svc: QAService = Depends(service_dep)):
         """사이트 맨 위 공지 배너 (누구나)."""
         n = svc.notice()
-        return n if n["enabled"] else {"enabled": False}
+        if not n["enabled"]:
+            return {"enabled": False}
+        # 장학금 소식 Agent가 올린 공지면 눌러서 게시글을 볼 수 있게 id를 붙인다
+        post_id = content_agent.linked_post_id(svc.store, n["text"])
+        return {**n, "post_id": post_id} if post_id else n
+
+    @app.get("/api/content/{post_id}")
+    def content_post(post_id: int, svc: QAService = Depends(service_dep)):
+        """승인(게시)된 장학금 소식 (누구나). 승인 전·반려된 것은 404."""
+        return content_agent.public_view(svc.store.get_content_post(post_id))
 
     # 외부 상태 감시(UptimeRobot 등)는 HEAD로 확인하므로 HEAD도 받는다. GET만 받으면 405로 "다운" 판정됨 (12-23)
     @app.api_route("/api/health", methods=["GET", "HEAD"])
