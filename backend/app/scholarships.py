@@ -17,18 +17,35 @@ EXTERNAL_DOC_ID = "ext:scholarships"   # 근거의 document_id. 'ext:'로 시작
 SOURCE_NAME = "한국장학재단 학자금지원정보"
 SOURCE_URL = "https://www.data.go.kr/data/15028252/fileData.do"
 
-# 모집 중인 장학금을 찾는 질문: '장학' + (신청 가능·모집·지금·추천·외부·지역 …)
+# 모집 중인 학교 밖 장학금을 찾는 질문. 표현은 세 묶음으로 관리한다 (새 표현은 여기에 추가하고 테스트에도 넣는다).
+#  OUTSIDE: 학교 밖이라는 말 — "대외 장학금", "재단 장학금", "고향 시청 장학금"
+#  WHEN:    지금 받을 수 있는 걸 찾는 말 — "신청할 수 있는", "모집 중인", "추천해줘", "뭐 있어?"
+#  AID:     '장학'이라는 말 없이 학비 지원을 찾는 말 — "등록금 지원 받을 수 있는 곳", "생활비 지원 뭐 있어?"
+_OUTSIDE = (r"외부|교외|대외|학외|학교\s*(밖|외)|교\s*밖|민간|사설|사립\s*재단|재단|장학회|장학\s*단체|복지\s*재단|"
+            r"기업|회사|은행|공기업|공공\s*기관|국가\s*기관|정부|지자체|지방\s*자치|시청|도청|군청|구청|시\s*장학|"
+            r"도\s*장학|지역|지역\s*인재|향토|고향|출신\s*지역|시민|도민|군민|구민|동문회|종교\s*단체")
+_WHEN = (r"신청\s*(할|가능|하|되|받)|받을\s*(수|만)|받을래|지원\s*(가능|할\s*수|하는)|해당\s*(되|하)|자격\s*(되|있|맞)|"
+         r"조건\s*(되|맞)|모집|공고|공모|선발|접수|진행\s*중|열린|열려|올라온|새로\s*나온|지금|현재|요즘|최근|이번\s*(주|달|학기)|"
+         r"다음\s*(주|달|학기)|방학|마감|추천|찾아|알려|소개|정리|모아|뭐\s*(있|가\s*있)|어떤|무슨|있어|있나|있을까|있는지|"
+         r"목록|리스트|종류")
+_AID = r"(학자금|등록금|학비|생활비|생계비|교육비|주거비|월세)\s*(지원|보조|대출|융자)"
 _ASK_RE = re.compile(
-    r"장학.*(신청\s*(할|가능|하)|받을\s*수|모집|지금|현재|요즘|이번\s*달|마감|외부|교외|재단|지자체|지역|시청|도청|"
-    r"추천|찾아|알려|뭐\s*있|어떤|있어|있나|있을까)|"
-    r"(외부|교외|재단|지자체|지역|시청|도청)\s*장학"
+    rf"장학.*({_WHEN}|{_OUTSIDE})|({_WHEN}).*장학|({_OUTSIDE})\s*\S{{0,4}}\s*(장학|학자금)|"
+    rf"{_AID}.*(있|뭐|어디|알려|추천|받|찾|모집|신청|어떤|종류)"
 )
+# 학교 안 장학금을 콕 집은 질문은 학교 PDF로 답한다 ("교내 장학금 종류는?", "성적장학금 기준")
+# 서류·규정·기준·중복 수혜처럼 제도 내용을 묻는 말도 학교 자료 질문이다 (이름으로 콕 집으면 mentioned()가 따로 찾음)
+_SCHOOL_ONLY_RE = re.compile(r"교내|학과\s*장학|성적\s*장학|우리\s*학교\s*장학|서류|규정|기준|중복|수혜|환수|반납|"
+                             r"소득\s*분위|학점\s*이상|성적\s*이상")
 # 조건이 아닌 말(묻는 방식·동사): 이 말로 시작하는 낱말은 검색 조건에서 뺀다 ("신청할", "있어?", "알려줘" …)
 _STOP_PREFIX = ("장학", "신청", "가능", "지금", "현재", "요즘", "있", "알려", "추천", "어떤", "어느", "받", "모집", "중인",
                 "하는", "할", "외부", "교외", "찾", "뭐", "무슨", "좀", "내가", "제가", "저는", "나는", "이번", "언제",
                 "마감", "기간", "정보", "목록", "보여", "지역", "학생", "대학생", "우리",
                 # '재단에서 주는 장학금'의 재단은 조건이 아니라 '교외 장학금'이라는 뜻 (이름에 재단이 든 것만 고르면 엉뚱해짐)
-                "재단", "기관", "단체", "주는", "다른", "딴", "나머지", "말고", "외에", "밖에")
+                "재단", "기관", "단체", "주는", "다른", "딴", "나머지", "말고", "외에", "밖에",
+                "대외", "학외", "민간", "사설", "학교", "기업", "회사", "은행", "향토", "고향", "출신", "시민", "도민",
+                "군민", "구민", "동문", "종교", "공고", "공모", "선발", "접수", "진행", "열린", "열려", "올라온", "새로",
+                "최근", "다음", "방학", "소개", "정리", "모아", "종류", "해당", "자격", "조건", "지원")
 # 우리 서비스의 6개 대학은 모두 대구·경북이라, 지역 조건이 대구·경북인 장학금을 앞에 둔다
 _LOCAL_RE = re.compile(
     r"대구|경북|경상북도|포항|경주|김천|안동|구미|영주|영천|상주|문경|경산|의성|청송|영양|영덕|청도|고령|성주|칠곡|"
@@ -36,7 +53,10 @@ _LOCAL_RE = re.compile(
 
 
 def asks_open_scholarship(question: str) -> bool:
-    return bool(_ASK_RE.search(question or ""))
+    q = question or ""
+    if _SCHOOL_ONLY_RE.search(q) and not re.search(_OUTSIDE, q):
+        return False
+    return bool(_ASK_RE.search(q))
 
 
 # "대학장학금말고", "교내 말고": '말고' 앞의 말은 원하지 않는 것이라 조건 낱말에서 뺀다
@@ -113,9 +133,17 @@ def is_open(row: dict, today: date) -> bool:
     return end is None or end >= today
 
 
+# 지역·기관·비용 낱말은 '맞으면 앞으로'만 하고 걸러 내지 않는다 ("대구시 장학금", "생활비 지원"에 꼭 맞는 게 없어도
+# 모집 중인 다른 장학금은 보여 주고, AI가 '대구시 장학금은 지금 없다'고 말할 수 있게)
+_SOFT_RE = re.compile(r"^(대구|경북|경상북도|서울|부산|인천|광주|대전|울산|세종|경기|강원|충북|충남|전북|전남|경남|제주|"
+                      r"\S+시|\S+도|\S+군|\S+구|\S+청|등록금|학비|생활비|생계비|교육비|주거비|월세)$")
+
+
 def rank(rows: list[dict], question: str, today: date, limit: int = 3) -> list[dict]:
-    """질문 낱말이 많이 겹치고, 대구·경북 장학금이고, 마감이 가까운 순."""
-    words = _words(question)
+    """질문 조건 낱말이 겹치고(필수), 지역·비용 낱말이 겹치고(가산), 대구·경북이고, 마감이 가까운 순."""
+    all_words = _words(question)
+    words = [w for w in all_words if not _SOFT_RE.match(w)]
+    soft = [w for w in all_words if _SOFT_RE.match(w)]
     want_loan = bool(_LOAN_RE.search(question or ""))
     scored = []
     for r in rows:
@@ -123,10 +151,11 @@ def rank(rows: list[dict], question: str, today: date, limit: int = 3) -> list[d
             continue
         hay = " ".join(str(r.get(k) or "") for k in (
             "provider", "name", "provider_type", "univ_type", "grade_type", "major_type", "special_qualification",
-            "residency", "support_detail", "income_criteria", "grade_criteria"))
+            "residency", "support_detail", "income_criteria", "grade_criteria", "product_type"))
         match = sum(1 for w in words if w in hay)
         if words and not match:
             continue   # 질문에 조건(예: '이공계', '다자녀')이 있는데 하나도 안 맞으면 뺀다
+        match += sum(1 for w in soft if w in hay or w.rstrip("시도군구청") in hay)
         local = 1 if _LOCAL_RE.search(f"{r.get('residency') or ''} {r.get('provider') or ''}") else 0
         started = r.get("apply_start") is None or r["apply_start"] <= today
         end = r.get("apply_end") or date.max

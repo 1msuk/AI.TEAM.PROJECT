@@ -47,7 +47,8 @@ ROWS = [
 # ---------- 1. 질문 판별과 순위 ----------
 
 @pytest.mark.parametrize("q", ["지금 신청할 수 있는 장학금 있어?", "외부 장학금 추천해줘", "대구 지역 장학금 뭐 있어?",
-                               "이공계 장학금 모집하는 거 알려줘", "재단 장학금 찾아줘"])
+                               "이공계 장학금 모집하는 거 알려줘", "재단 장학금 찾아줘", "대외 장학금",
+                               "민간 장학금", "학교 밖 장학금", "교외장학금"])
 def test_detects_open_scholarship_question(q):
     assert sch.asks_open_scholarship(q)
 
@@ -296,3 +297,37 @@ def test_other_ones_skip_scholarships_already_shown(settings):
             history=[{"q": "장학재단에서 주는 장학금", "a": prev}])
     first = [h.chunk.text.splitlines()[0] for h in llm.hits if h.chunk.document_id == sch.EXTERNAL_DOC_ID]
     assert first and not any(n in " ".join(first) for n in ("귀농인", "SOS", "박신양"))
+
+
+@pytest.mark.parametrize("q", ["대외 장학금", "민간 장학금", "학교 밖 장학금"])
+def test_outside_school_words_are_not_filters(q):
+    """'대외·민간·학교 밖'은 조건이 아니라 교외 장학금이라는 뜻 → 모집 중 장학금이 나와야 한다 (12-30 '대외 장학금' 찾지 못함)."""
+    assert sch._words(q) == [] and sch.rank(OPEN11, q, TODAY)
+
+
+# ---------- 표현 목록 (12-30 정리): 새 표현을 scholarships.py에 넣으면 여기에도 넣는다 ----------
+OUTSIDE_SCHOLARSHIP_QUESTIONS = [
+    "대외 장학금", "대외장학금 알려줘", "교외장학금", "민간 장학금", "학교 밖 장학금", "장학회 장학금 뭐 있어",
+    "재단 장학금 찾아줘", "기업 장학금 있어?", "고향 시청 장학금", "지역인재 장학금", "대구시 장학금 추천",
+    "경북 장학금 모집 중인 거", "정부 장학금 종류", "등록금 지원 받을 수 있는 곳", "생활비 지원 뭐 있어?",
+    "학자금 대출 어디서 받아?", "이번 달 마감하는 장학금", "지금 신청 가능한 장학금", "새로 올라온 장학금 있어?",
+    "방학 중 장학금 공고", "장학금 추천해줘", "나 받을 수 있는 장학금 있을까", "동문회 장학금", "도청 장학금 공모",
+    "대학장학금말고 재단에서 주는 장학금 정보", "장학재단에서 주는 장학금",
+]
+SCHOOL_SCHOLARSHIP_QUESTIONS = [
+    "교내 장학금 종류는?", "성적장학금 기준이 뭐야?", "장학금 중복 수혜 돼?", "계명대 성적장학금 기준", "휴학 신청 기간",
+    "등록금 납부 기간 언제야?", "장학금 신청 서류 뭐야", "학과 장학금 기준", "국가장학금 소득분위 기준",
+    "수강신청 기간 알려줘", "등록금 얼마야?", "어떤 서류가 장학금 신청에 필요해?", "장학금 받으면 휴학 가능해?",
+    "교내 근로장학생 모집 언제야?",
+]
+
+
+@pytest.mark.parametrize("q", OUTSIDE_SCHOLARSHIP_QUESTIONS)
+def test_outside_scholarship_expressions(q):
+    assert sch.asks_open_scholarship(q)
+    assert sch.rank(OPEN11, q, TODAY), "조건 낱말 때문에 하나도 못 고르면 안 된다"
+
+
+@pytest.mark.parametrize("q", SCHOOL_SCHOLARSHIP_QUESTIONS)
+def test_school_scholarship_expressions_stay_with_school_pdf(q):
+    assert not sch.asks_open_scholarship(q)
