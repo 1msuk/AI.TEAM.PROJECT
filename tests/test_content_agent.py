@@ -284,3 +284,59 @@ def test_api_reject_and_daily_limit(staff):
     staff.post("/api/admin/content/run", json={})
     over = staff.post("/api/admin/content/run", json={})
     assert over.status_code == 429 and "3번" in over.json()["detail"]
+
+
+# ---------- 학생 화면: 공지 배너를 누르면 게시글 ----------
+def _published_post(pid=7, banner="📢 마감 임박 장학금", status="published"):
+    items = [ca.item_view(row("a", name="SOS 장학금", provider="영천시장학회", start=date(2025, 12, 24),
+                              end=date(2026, 12, 31)), TODAY),
+             ca.item_view(row("b", name="지난 장학", end=date(2026, 12, 1)), date(2026, 11, 1))]
+    texts = {"intro": "안녕하세요!", "summaries": ["긴급 지원 100만원", "요약 둘"], "title": "장학금 소식",
+             "banner": banner, "cover": "c", "closing": "끝"}
+    payload = ca.build_payload(items, texts, TODAY, "ai", [], "")
+    return {"id": pid, "status": status, "payload": payload, "decided_at": "2026-12-30T02:12:39+00:00"}
+
+
+def test_public_view_recomputes_dday_and_parses_summaries():
+    v = ca.public_view(_published_post(), today=date(2026, 12, 30))
+    assert v["title"] == "장학금 소식" and v["intro"] == "안녕하세요!" and v["note"].startswith("※")
+    first, second = v["items"]
+    assert first["summary"] == "긴급 지원 100만원" and first["dday"] == 1 and not first["closed"]
+    assert first["start_text"] == "2025년 12월 24일(수)"
+    assert second["closed"] and second["dday"] < 0                       # 이미 지난 마감은 '마감'으로
+    assert "payload" not in v and "trace" not in v                       # 관리자용 기록은 내보내지 않음
+    for status in ("pending", "rejected"):
+        with pytest.raises(Exception):
+            ca.public_view(_published_post(status=status))
+    with pytest.raises(Exception):
+        ca.public_view(None)
+
+
+def test_linked_post_id_only_for_matching_published_banner():
+    class S:
+        def __init__(self, posts): self.posts = posts
+        def list_content_posts(self, limit=10): return self.posts
+    posts = [_published_post(3, banner="새 배너", status="pending"), _published_post(2, banner="장학금 배너")]
+    assert ca.linked_post_id(S(posts), "장학금 배너") == 2
+    assert ca.linked_post_id(S(posts), "관리자가 직접 쓴 공지") is None     # 직접 고친 공지는 연결 안 됨
+    assert ca.linked_post_id(S(posts), "새 배너") is None                  # 승인 전 것은 연결 안 됨
+
+    class Broken:
+        def list_content_posts(self, limit=10): raise RuntimeError("no table")
+    assert ca.linked_post_id(Broken(), "장학금 배너") is None
+
+
+def test_api_notice_links_published_post(staff):
+    svc = staff.app.state.service
+    svc.store.open_scholarships = lambda today: [row("a", name="대구 청년 장학", provider="대구광역시",
+                                                        residency="대구", end=date.today().replace(year=date.today().year + 1))]
+    r = staff.post("/api/admin/content/run", json={}).json()
+    assert staff.get(f"/api/content/{r['id']}").status_code == 404        # 승인 전에는 누구도 못 봄
+    staff.post(f"/api/admin/content/{r['id']}/approve")
+    notice = staff.get("/api/notice").json()
+    assert notice["post_id"] == r["id"]
+    page = staff.get(f"/api/content/{r['id']}").json()
+    assert page["items"][0]["name"] == "대구 청년 장학" and page["items"][0]["homepage"].startswith("http")
+    # 관리자가 공지를 직접 바꾸면 연결이 풀린다
+    staff.put("/api/admin/notice", json={"text": "서버 점검 안내", "level": "info", "enabled": True})
+    assert "post_id" not in staff.get("/api/notice").json()

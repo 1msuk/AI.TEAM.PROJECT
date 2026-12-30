@@ -431,6 +431,30 @@
   html[data-theme="dark"] .theme-btn .i-sun { display: block; }
   html[data-theme="dark"] .theme-btn .i-moon { display: none; }
 
+  /* 공지 배너 → 장학금 소식 창 (승인된 장학금 소식 Agent 게시글) */
+  .notice-bar.has-post #notice-text { cursor: pointer; }
+  .notice-bar.has-post #notice-text:hover { text-decoration: underline; text-underline-offset: 3px; }
+  .notice-more { border: 0; background: #fff; color: var(--primary-dark); font-size: 12px; font-weight: 700; border-radius: 999px; padding: 6px 12px; cursor: pointer; white-space: nowrap; }
+  .notice-more:hover { background: #eef2ff; }
+  .news-dialog { width: min(560px, calc(100vw - 24px)); max-height: min(80vh, 760px); padding: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); color: var(--text); box-shadow: 0 20px 60px rgba(15,23,42,.25); }
+  .news-dialog::backdrop { background: rgba(15,23,42,.45); }
+  .news-head { position: sticky; top: 0; display: flex; align-items: center; gap: 10px; padding: 16px 18px; background: var(--card); border-bottom: 1px solid var(--line); }
+  .news-head h2 { margin: 0; flex: 1; font-size: 17px; }
+  .news-close { border: 0; background: none; color: var(--muted); font-size: 18px; cursor: pointer; padding: 2px 6px; }
+  .news-body { padding: 14px 18px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .news-body > p { margin: 0; font-size: 14px; line-height: 1.6; }
+  .news-item { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; }
+  .news-item-top { display: flex; align-items: flex-start; gap: 8px; }
+  .news-item-top b { flex: 1; font-size: 15px; word-break: keep-all; }
+  .news-dday { flex-shrink: 0; font-size: 12px; font-weight: 700; color: #fff; background: var(--bad, #ef4444); border-radius: 999px; padding: 2px 9px; }
+  .news-dday.later { background: var(--primary); }
+  .news-dday.closed { background: var(--muted); }
+  .news-item .notice { font-size: 13px; }
+  .news-item p { margin: 2px 0; font-size: 14px; line-height: 1.55; }
+  .news-link { align-self: flex-start; margin-top: 4px; font-size: 13px; font-weight: 700; color: var(--primary); text-decoration: none; }
+  .news-link:hover { text-decoration: underline; }
+  html[data-theme="dark"] .notice-more { background: #e0e7ff; color: #312e81; }
+
   html[data-theme="dark"] {
     color-scheme: dark;
     --bg: #0b1120; --card: #131c2e; --text: #e5e9f2; --muted: #94a3b8; --line: #26324a;
@@ -515,11 +539,21 @@
     <span class="notice-icon" aria-hidden="true">📢</span>
     <p id="notice-text"></p>
     <div class="notice-actions">
+      <button type="button" class="notice-more" id="notice-more" hidden>자세히 보기 ›</button>
       <button type="button" class="notice-today" id="notice-today">오늘 하루 보지 않기</button>
       <button type="button" class="notice-close" id="notice-close" aria-label="공지 닫기">✕</button>
     </div>
   </div>
 </div>
+
+<!-- 공지 배너의 '자세히 보기': 관리자가 승인한 장학금 소식 (GET /api/content/{id}) -->
+<dialog class="news-dialog" id="news-dialog" aria-labelledby="news-title">
+  <div class="news-head">
+    <h2 id="news-title">장학금 소식</h2>
+    <button type="button" class="news-close" id="news-close" aria-label="닫기">✕</button>
+  </div>
+  <div class="news-body" id="news-body"></div>
+</dialog>
 
 <main>
   <!-- ==========================================================================
@@ -1681,6 +1715,19 @@
       if (!n.enabled) return;
       $("#notice-text").textContent = n.text;
       $("#notice-bar").classList.toggle("warn", n.level === "warn");
+      // 장학금 소식 Agent가 올린 공지면: 문구나 '자세히 보기'를 누르면 게시글 창이 열린다
+      const hasPost = Number.isInteger(n.post_id);
+      $("#notice-bar").classList.toggle("has-post", hasPost);
+      $("#notice-more").hidden = !hasPost;
+      const text = $("#notice-text");
+      if (hasPost) {
+        text.setAttribute("role", "button"); text.tabIndex = 0;
+        const open = () => openNews(n.post_id);
+        text.onclick = open; $("#notice-more").onclick = open;
+        text.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } };
+      } else {
+        text.removeAttribute("role"); text.removeAttribute("tabindex"); text.onclick = null; text.onkeydown = null;
+      }
       // ✕: 지금 화면에서만 닫는다 (새로고침하면 다시 보임)
       $("#notice-close").onclick = () => { $("#notice-bar").hidden = true; };
       $("#notice-today").onclick = () => {
@@ -1690,6 +1737,37 @@
     } catch { /* 공지는 없어도 서비스는 그대로 */ }
   }
   loadNotice();
+
+  // ---------- 장학금 소식 창 (공지 배너에서 열기) ----------
+  async function openNews(id) {
+    const dlg = $("#news-dialog"), body = $("#news-body");
+    body.replaceChildren(el("p", { class: "notice" }, el("span", { class: "spinner" }), " 불러오는 중…"));
+    $("#news-title").textContent = "장학금 소식";
+    if (!dlg.open) dlg.showModal();
+    try {
+      const res = await fetch(`/api/content/${id}`);
+      if (!res.ok) throw new Error("not found");
+      const p = await res.json();
+      $("#news-title").textContent = p.title || "장학금 소식";
+      const ddayText = (it) => it.closed ? "마감" : it.dday === 0 ? "오늘 마감" : `D-${it.dday}`;
+      body.replaceChildren(
+        ...(p.intro ? [el("p", {}, p.intro)] : []),
+        ...p.items.map((it) => el("div", { class: "news-item" },
+          el("div", { class: "news-item-top" },
+            el("b", {}, it.name),
+            it.dday == null ? null : el("span", { class: "news-dday" + (it.closed ? " closed" : it.dday > 7 ? " later" : "") }, ddayText(it))),
+          el("div", { class: "notice" }, it.provider),
+          it.summary ? el("p", {}, it.summary) : null,
+          el("div", { class: "notice" }, `모집 기간: ${it.start_text ? it.start_text + " ~ " : "~ "}${it.deadline_text}`),
+          it.homepage && !it.closed ? el("a", { class: "news-link", href: it.homepage, target: "_blank", rel: "noopener noreferrer" }, "신청 페이지 열기 ↗") : null)),
+        ...(p.note ? [el("p", { class: "notice" }, p.note)] : []));
+    } catch {
+      body.replaceChildren(el("p", { class: "notice" }, "장학금 소식을 불러오지 못했어요. 잠시 후 다시 시도해 주세요."));
+    }
+  }
+  $("#news-close").onclick = () => $("#news-dialog").close();
+  // 창 바깥(어두운 부분)을 누르면 닫기
+  $("#news-dialog").addEventListener("click", (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 
   // 헤더·공지 높이를 CSS 변수로 (공지가 헤더 바로 아래에 붙고, 옆 패널이 공지에 가리지 않게)
   const syncBarHeights = () => {
