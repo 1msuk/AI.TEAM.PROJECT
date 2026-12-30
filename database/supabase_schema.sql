@@ -85,9 +85,27 @@ create table if not exists app_settings (
   updated_by  text
 );
 
+-- ---------- 콘텐츠 제작 Agent 결과 (장학금 소식, 12-30). 서버가 시작할 때도 없으면 만든다 ----------
+create table if not exists content_posts (
+  id             bigserial primary key,
+  created_at     timestamptz not null default now(),
+  created_by     text not null,
+  trigger        text not null,
+  status         text not null check (status in ('pending', 'published', 'rejected', 'skipped', 'failed')),
+  mode           text not null,
+  item_count     integer not null default 0,
+  payload_json   text not null default '{}',
+  trace_json     text not null default '[]',
+  decided_at     timestamptz,
+  decided_by     text,
+  decision_note  text
+);
+create index if not exists idx_content_posts_created_at on content_posts (created_at);
+
 -- ---------- RLS: 켜고, 정책은 만들지 않는다 ----------
 alter table documents enable row level security;
 alter table chunks    enable row level security;
 alter table chat_logs enable row level security;
 alter table feedback  enable row level security;
 alter table app_settings enable row level security;
+alter table content_posts enable row level security;

@@ -228,6 +228,10 @@ class GeminiGenerator:
         """이어지는 질문 → 혼자서도 뜻이 통하는 질문 (한 줄)."""
         return _first_line(self._complete(REWRITE_PROMPT, format_history(history, question), 512, self.thinking_level))
 
+    def write(self, system: str, user: str, max_tokens: int = 2048) -> str:
+        """일반 글 쓰기 (콘텐츠 제작 Agent, 12-30). 재시도·오류 처리는 질문 답변과 같다 (GenerationError)."""
+        return self._complete(system, user, max_tokens, self.thinking_level)
+
     def _complete(self, system: str, user: str, max_tokens: int, thinking_level: str | None) -> str:
         config: dict = {"temperature": 0, "maxOutputTokens": max_tokens}
         # Gemini 3 이후 모델은 답하기 전에 '생각'을 하고, 생각 토큰도 출력 한도에 들어간다.
